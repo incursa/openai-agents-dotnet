@@ -7,7 +7,7 @@ $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $repo = 'https://github.com/incursa/openai-agents-dotnet'
 $ids = @('Incursa.OpenAI.Agents', 'Incursa.OpenAI.Agents.Extensions',
     'Incursa.OpenAI.Agents.Storage.Azure', 'Incursa.OpenAI.Agents.Storage.S3')
-$iconHash = (Get-FileHash "$root/assets/package-icon.png").Hash
+$iconHash = (Get-FileHash "$root/NuGet/icon.png").Hash
 
 function Read-PackageText($zip, [string]$name) {
     $reader = [IO.StreamReader]::new($zip.GetEntry($name).Open())
@@ -46,10 +46,14 @@ try {
             $id = $metadata.id
             if ($id -cnotin $ids -or $metadata.projectUrl -cne $repo -or $metadata.repository.url -cne $repo -or
                 $metadata.license.InnerText -cne 'MIT' -or $metadata.readme -cne 'README.md' -or
-                $metadata.icon -cne 'package-icon.png') { throw "Unexpected NuGet metadata for $id." }
+                $metadata.icon -cne 'icon.png') { throw "Unexpected NuGet metadata for $id." }
 
             if (!$zip.GetEntry("lib/net10.0/$id.xml")) { throw "Missing API documentation for $id." }
-            $icon = $zip.GetEntry($metadata.icon).Open()
+            $icons = @($zip.Entries | Where-Object { $_.FullName -in @('icon.png', 'package-icon.png') })
+            if ($icons.Count -ne 1 -or $icons[0].FullName -cne $metadata.icon) {
+                throw "Expected one root package icon for $id."
+            }
+            $icon = $icons[0].Open()
             try {
                 if ((Get-FileHash -InputStream $icon).Hash -ne $iconHash) { throw "Wrong icon for $id." }
             } finally { $icon.Dispose() }
