@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
-    <Description>Dependency injection and host integration extensions for Incursa.OpenAI.Agents, including service registration, HttpClient wiring, and session store defaults.</Description>
+    <Description>Register Incursa.OpenAI.Agents with .NET dependency injection, configure HTTP clients and connect logging and session storage.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>openai;agents;llm;aspnetcore;microsoft.extensions;di</PackageTags>
   </PropertyGroup>

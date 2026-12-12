@@ -5,9 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
-    <Description>Core OpenAI Agents runtime for .NET: orchestration primitives, streaming, MCP integration, approvals, handoffs, and durable session workflows.</Description>
+    <Description>Incursa’s .NET runtime for server-side agents with tool calls, handoffs, approvals, streaming, MCP and persistent sessions.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>openai;agents;llm;orchestration;mcp;</PackageTags>
+    <PackageTags>openai;agents;llm;orchestration;mcp</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

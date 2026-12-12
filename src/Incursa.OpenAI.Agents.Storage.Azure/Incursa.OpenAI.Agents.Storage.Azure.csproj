@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>Azure Blob-backed session storage for Incursa.OpenAI.Agents.</Description>
+    <Description>Store Incursa.OpenAI.Agents sessions in Azure Blob Storage with optimistic concurrency and configurable retention.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>openai;agents;azure;storage;sessions</PackageTags>
   </PropertyGroup>

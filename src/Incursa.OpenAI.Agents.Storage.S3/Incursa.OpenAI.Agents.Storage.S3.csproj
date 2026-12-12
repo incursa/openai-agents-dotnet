@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>AWS S3-backed session storage for Incursa.OpenAI.Agents.</Description>
+    <Description>Store Incursa.OpenAI.Agents sessions in Amazon S3 with optimistic concurrency and configurable retention.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>openai;agents;aws;s3;storage;sessions</PackageTags>
   </PropertyGroup>
