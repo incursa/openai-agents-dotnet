@@ -1,15 +1,37 @@
 # Incursa.OpenAI.Agents.Extensions
 
-Host integration package for the core runtime and OpenAI Responses adapter.
+Use .NET dependency injection to register the [agent runtime](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents/README.md), HTTP clients and logging. The runtime is included as a dependency.
 
-Included in this package:
-- [`AddIncursaAgents()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs) for the core runtime, default approval service, and runtime observation wiring
-- [`AddAgentSessionStore()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs) and [`AddVersionedAgentSessionStore()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs) for swapping in custom session backends
-- [`AddFileAgentSessions()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs) for file-backed versioned session persistence and retention settings
-- provider-specific adapters like [`Incursa.OpenAI.Agents.Storage.Azure`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Storage.Azure/README.md) and [`Incursa.OpenAI.Agents.Storage.S3`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Storage.S3/README.md) for production-backed sessions
-- [`AddOpenAiResponses()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs) for `HttpClient` setup, `OpenAiResponsesRunner`, and MCP observation/retry configuration
-- [`AddOpenAiAudio()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents/OpenAI/OpenAiAudioClientExtensions.cs) for `HttpClient` setup and `IOpenAiAudioClient` resolution
-- [`AgentOutputContractFactory.ForJsonSchema(...)`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/AgentOutputContractFactory.cs) convenience helpers for generating explicit output schemas from CLR types via [`Microsoft.Extensions.AI.Abstractions`](https://www.nuget.org/packages/Microsoft.Extensions.AI.Abstractions)
-- logging-backed observation sinks for [`IAgentRuntimeObserver`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents/Core/IAgentRuntimeObserver.cs) and [`IMcpClientObserver`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents/Mcp/IMcpClientObserver.cs)
+## Install
 
-This package is additive. The core runtime and OpenAI adapter still work without DI or `Microsoft.Extensions.*`.
+In a .NET 10 console project, run the following command.
+
+```bash
+dotnet add package Incursa.OpenAI.Agents.Extensions
+```
+
+## Resolve a runner
+
+Replace Program.cs with this example and execute [`dotnet run`](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-run). It resolves a runner and prints [`InMemoryAgentSessionStore`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents/Core/InMemoryAgentSessionStore.cs) without calling a model.
+
+```csharp
+using Incursa.OpenAI.Agents;
+using Incursa.OpenAI.Agents.Extensions;
+using Microsoft.Extensions.DependencyInjection;
+
+var services = new ServiceCollection();
+services.AddLogging();
+services.AddIncursaAgents();
+
+using var provider = services.BuildServiceProvider();
+var runner = provider.GetRequiredService<AgentRunner>();
+var sessions = provider.GetRequiredService<IAgentSessionStore>();
+Console.WriteLine(sessions.GetType().Name);
+```
+
+## Configure your host
+
+- Register [`AddOpenAiResponses()` or `AddOpenAiAudio()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs) before building the provider for live API calls.
+- The default approval service allows every request. The [host sample](https://github.com/incursa/openai-agents-dotnet/blob/main/samples/Incursa.OpenAI.Agents.HostSample/Program.cs) shows how to register your own policy and load configuration.
+- Use [`AgentOutputContractFactory.ForJsonSchema`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/AgentOutputContractFactory.cs) to create a structured output schema from a CLR type.
+- For persistence, use [`AddFileAgentSessions()`](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs) or install a separate [Azure Blob](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Storage.Azure/README.md) or [S3](https://github.com/incursa/openai-agents-dotnet/blob/main/src/Incursa.OpenAI.Agents.Storage.S3/README.md) adapter.

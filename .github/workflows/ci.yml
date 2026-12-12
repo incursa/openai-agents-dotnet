@@ -32,6 +32,10 @@ jobs:
         id: build
         run: dotnet build Incursa.OpenAI.Agents.slnx --no-restore --configuration Release -p:ContinuousIntegrationBuild=true
 
+      - name: Check packed NuGet documentation and consumer examples
+        shell: pwsh
+        run: ./scripts/release/test-package-readmes.ps1
+
       - name: Run blocking tests
         shell: pwsh
         run: |
