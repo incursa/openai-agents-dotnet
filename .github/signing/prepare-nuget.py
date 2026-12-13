@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 ENV = os.environ
 MANIFEST = "release-manifest.json"
-VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?"
+VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 FILE = r"[A-Za-z0-9][A-Za-z0-9._+-]{0,180}"
 
 
@@ -60,9 +60,6 @@ def unpack(archive, folder, limit):
                 "Build archive exceeds limits")
         for member in members:
             name = member.orig_filename
-            # The shared build includes test reports. Never extract or sign them.
-            if re.fullmatch(r"TestResults/unit/[A-Za-z0-9_.-]+[.]trx", name):
-                continue
             require(re.fullmatch(FILE, name) and name.casefold() not in seen
                     and not stat.S_ISLNK(member.external_attr >> 16), "Unsafe build member")
             seen.add(name.casefold())
@@ -79,6 +76,9 @@ def package_index(rows):
 
 
 def prepare(source, target, kind, identities, limit):
+    mode = (ENV.get("SIGN_ONLY"), ENV.get("PROMOTION"))
+    require(ENV.get("SIGNED_ONLY") == "true" and mode in {("true", "false"), ("false", "true")},
+            "Signing requires explicit cutover and one signing intent")
     expected = set(identities)
     require(expected and len(expected) == len(identities), "Invalid signing policy")
     target.mkdir()
@@ -93,8 +93,7 @@ def prepare(source, target, kind, identities, limit):
         path.rename(output)
         items.append({"file": output.name, "metadata": metadata, "sha256": digest(output)})
     require(not expected and len(versions) == 1, "Missing payloads or mixed versions")
-    requested = ENV.get("REQUESTED_VERSION", "").strip().removeprefix("v")
-    require(not requested or requested in versions, "Package differs from the requested version")
+    require(ENV.get("REQUESTED_VERSION") in versions, "Package differs from the requested version")
     if (source / MANIFEST).exists():
         qualified = json.loads((source / MANIFEST).read_text(encoding="utf-8-sig"))
         require(qualified["artifactKind"] == kind
@@ -113,9 +112,7 @@ def prepare(source, target, kind, identities, limit):
         "createdAt": datetime.now(timezone.utc).isoformat(), "artifacts": items,
         "artifactMetadata": {}, "evidence": [],
     }
-    if ENV.get("PROMOTION") == "true":
-        require(ENV.get("SIGN_ONLY") == "false" and ENV.get("SIGNED_ONLY") == "true",
-                "Promotion requires explicit cutover and cannot be combined with sign-only")
+    if mode == ("false", "true"):
         manifest["artifactMetadata"]["publicationDestination"] = "public"
     (target / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     require(sum(p.stat().st_size for p in target.iterdir()) <= limit, "Candidate exceeds size limit")
@@ -124,7 +121,7 @@ def prepare(source, target, kind, identities, limit):
 def main():
     kind = ENV["PROFILE"]
     require(kind == "nuget-packages", "Unexpected signing profile")
-    limit = 1024 ** 3
+    limit = 128 * 1024 ** 2
     with TemporaryDirectory(dir=ENV["RUNNER_TEMP"]) as tmp:
         root = Path(tmp)
         archive = download(root, limit)
@@ -138,8 +135,9 @@ def payloads(source, expected):
     import xml.etree.ElementTree as xml
 
     for path in sorted(source.iterdir()):
-        if path.suffix.lower() != ".nupkg" or path.name.endswith(".symbols.nupkg"):
+        if path.name == MANIFEST:
             continue
+        require(path.suffix == ".nupkg" and not path.name.endswith(".symbols.nupkg"), "Unexpected build file")
         with zipfile.ZipFile(path) as package:
             entries = package.infolist()
             require(not any(e.filename.lower() == ".signature.p7s" for e in entries),

@@ -1,0 +1,57 @@
+{
+  "repository": "incursa/openai-agents-dotnet",
+  "workflow": ".github/workflows/publish-nuget-packages.yml",
+  "job": "construct-nuget",
+  "authors": "Samuel McAravey",
+  "packages": [
+    {
+      "id": "Incursa.OpenAI.Agents",
+      "project": "src/Incursa.OpenAI.Agents/Incursa.OpenAI.Agents.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.OpenAI.Agents.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.OpenAI.Agents",
+          "role": "library"
+        }
+      ]
+    },
+    {
+      "id": "Incursa.OpenAI.Agents.Extensions",
+      "project": "src/Incursa.OpenAI.Agents.Extensions/Incursa.OpenAI.Agents.Extensions.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.OpenAI.Agents.Extensions.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.OpenAI.Agents.Extensions",
+          "role": "library"
+        }
+      ]
+    },
+    {
+      "id": "Incursa.OpenAI.Agents.Storage.Azure",
+      "project": "src/Incursa.OpenAI.Agents.Storage.Azure/Incursa.OpenAI.Agents.Storage.Azure.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.OpenAI.Agents.Storage.Azure.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.OpenAI.Agents.Storage.Azure",
+          "role": "library"
+        }
+      ]
+    },
+    {
+      "id": "Incursa.OpenAI.Agents.Storage.S3",
+      "project": "src/Incursa.OpenAI.Agents.Storage.S3/Incursa.OpenAI.Agents.Storage.S3.csproj",
+      "members": [
+        {
+          "path": "lib/net10.0/Incursa.OpenAI.Agents.Storage.S3.dll",
+          "framework": "net10.0",
+          "assembly": "Incursa.OpenAI.Agents.Storage.S3",
+          "role": "library"
+        }
+      ]
+    }
+  ],
+  "repository_id": 1184689089
+}
