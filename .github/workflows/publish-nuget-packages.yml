@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       request_signed_promotion:
-        description: Promotion requires reviewed multi-package inside-out signing support
+        description: Request separate owner approval for a new public batch
         type: boolean
         default: false
       sign_only:
-        description: Signing requires reviewed multi-package inside-out signing support
+        description: Prepare a sign-only batch that cannot be promoted
         type: boolean
         default: false
       version:
@@ -27,17 +27,28 @@ jobs:
       cancel-in-progress: false
 
     steps:
-      # The package-only request cannot establish signatures on the four embedded assemblies.
-      - name: Reject signing and promotion without a reviewed batch guard
+      - name: Require one explicit signing intent on the first protected dispatch
         if: inputs.sign_only || inputs.request_signed_promotion
+        env:
+          SIGN_ONLY: ${{ inputs.sign_only }}
+          PROMOTION: ${{ inputs.request_signed_promotion }}
+          SIGNED_ONLY: ${{ vars.SIGNED_RELEASES_ONLY }}
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          echo "::error::The four-package batch requires an approved inside-out signing contract. Leave both options off for local package checks."
-          exit 1
+          set -euo pipefail
+          [[ "$SIGN_ONLY:$PROMOTION" == true:false || "$SIGN_ONLY:$PROMOTION" == false:true ]]
+          [[ ${#REQUESTED_VERSION} -le 80 && "$REQUESTED_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$SIGNED_ONLY" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REPOSITORY_ID" == 1184689089 && "$GITHUB_REPOSITORY" == incursa/openai-agents-dotnet ]]
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/publish-nuget-packages.yml@refs/heads/main" ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
 
       - name: Checkout
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -76,6 +87,11 @@ jobs:
         run: |
           ./scripts/release/test-package-readmes.ps1 -Version $env:RELEASE_VERSION -OutputDirectory artifacts/packages
 
+      - name: Rehearse the batch handoff offline
+        run: |
+          sha256sum --strict --check .github/signing/producer-guard.sha256
+          python3 -I -B scripts/release/test-nuget-handoff.py artifacts/packages "$RELEASE_VERSION"
+
       - name: Retain the qualified signing input
         if: inputs.sign_only || inputs.request_signed_promotion
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -92,6 +108,11 @@ jobs:
       github.repository_id == '1184689089' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.run_attempt == '1'
     needs: publish
+    outputs:
+      mode: ${{ steps.guard.outputs.mode }}
+      destination: ${{ steps.guard.outputs.destination }}
+      profile: ${{ steps.guard.outputs.profile }}
+      version: ${{ steps.guard.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -105,7 +126,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
           sparse-checkout: .github/signing
+      - name: Verify the batch guards and ownership record
+        run: sha256sum --strict --check .github/signing/producer-guard.sha256
       - name: Bind the qualified payloads to this run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,7 +140,7 @@ jobs:
           SIGNED_ONLY: ${{ vars.SIGNED_RELEASES_ONLY }}
           BUILD_ARTIFACT: qualified-packages
           IDENTITIES: '["Incursa.OpenAI.Agents", "Incursa.OpenAI.Agents.Extensions", "Incursa.OpenAI.Agents.Storage.Azure", "Incursa.OpenAI.Agents.Storage.S3"]'
-        run: python3 -I .github/signing/prepare-nuget.py
+        run: python3 -I -B .github/signing/prepare-nuget.py
       - name: Upload the immutable request
         id: request
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -131,19 +155,36 @@ jobs:
         with:
           subject-name: ${{ env.CANDIDATE }}.zip
           subject-digest: sha256:${{ steps.request.outputs.artifact-digest }}
+      - name: Verify the attested batch against its ownership record
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_ONLY: ${{ vars.SIGNED_RELEASES_ONLY }}
+          SOURCE_ARTIFACT: ${{ steps.request.outputs.artifact-id }}
+          SOURCE_DIGEST: ${{ steps.request.outputs.artifact-digest }}
+        run: python3 -I -B .github/signing/producer_batch_guard.py candidate
       - name: Record operator handoff after attestation
         env:
+          PROFILE: ${{ steps.guard.outputs.profile }}
+          DESTINATION: ${{ steps.guard.outputs.destination }}
+          MODE: ${{ steps.guard.outputs.mode }}
+          VERSION: ${{ steps.guard.outputs.version }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          SIGN_ONLY: ${{ inputs.sign_only }}
+          PROMOTION: ${{ inputs.request_signed_promotion }}
           ARTIFACT_ID: ${{ steps.request.outputs.artifact-id }}
           DIGEST: ${{ steps.request.outputs.artifact-digest }}
         run: |
           set -euo pipefail
+          [[ "$PROFILE" == b5c4f221f1a15d830665e2faba4116cd465e2af9b8eff95eb972779f9f026a8c && "$VERSION" == "$REQUESTED_VERSION" ]]
+          intent="$SIGN_ONLY:$PROMOTION:$MODE:$DESTINATION"
+          [[ "$intent" == true:false:sign-only:sign-only || "$intent" == false:true:request-signed-promotion:public ]]
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
           {
             echo '### Signing candidate'
             echo 'Wait for the entire run, including any promotion approval, to succeed before submission.'
-            jq -r '"Destination: " + (.artifactMetadata.publicationDestination // "sign-only")' "$RUNNER_TEMP/candidate/release-manifest.json"
-            destination=$(jq -er '.artifactMetadata.publicationDestination // "sign-only"' "$RUNNER_TEMP/candidate/release-manifest.json")
-            jq -cn --arg source_repository "$GITHUB_REPOSITORY" --arg destination "$destination" \
+            printf 'Batch profile: %s\nVersion: %s\nDestination: %s\n' "$PROFILE" "$VERSION" "$DESTINATION"
+            jq -cn --arg source_repository "$GITHUB_REPOSITORY" --arg destination "$DESTINATION" \
               --arg source_run "$GITHUB_RUN_ID" --arg source_attempt "$GITHUB_RUN_ATTEMPT" \
               --arg source_artifact "$ARTIFACT_ID" --arg source_digest "$DIGEST" \
               '{$source_repository,$source_run,$source_attempt,$source_artifact,$source_digest,$destination}'
@@ -151,7 +192,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   approve-signed-promotion:
-    if: inputs.request_signed_promotion && !inputs.sign_only
+    if: >-
+      inputs.request_signed_promotion && !inputs.sign_only &&
+      needs.construct-nuget.outputs.mode == 'request-signed-promotion' &&
+      needs.construct-nuget.outputs.destination == 'public' &&
+      needs.construct-nuget.outputs.version == inputs.version &&
+      needs.construct-nuget.outputs.profile == 'b5c4f221f1a15d830665e2faba4116cd465e2af9b8eff95eb972779f9f026a8c'
     needs: construct-nuget
     runs-on: ubuntu-latest
     timeout-minutes: 5
