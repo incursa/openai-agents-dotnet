@@ -1,4 +1,9 @@
 # Run from a Release build. Consume the archives without any project references.
+param(
+    [string]$Version,
+    [string]$OutputDirectory
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -7,7 +12,11 @@ $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $repo = 'https://github.com/incursa/openai-agents-dotnet'
 $ids = @('Incursa.OpenAI.Agents', 'Incursa.OpenAI.Agents.Extensions',
     'Incursa.OpenAI.Agents.Storage.Azure', 'Incursa.OpenAI.Agents.Storage.S3')
-$iconHash = (Get-FileHash "$root/NuGet/icon.png").Hash
+$commit = git -C $root rev-parse HEAD
+if (!$Version) { $Version = ([xml](Get-Content "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version }
+if ($Version -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+    throw 'Expected a stable three-part package version.'
+}
 
 function Read-PackageText($zip, [string]$name) {
     $reader = [IO.StreamReader]::new($zip.GetEntry($name).Open())
@@ -16,17 +25,23 @@ function Read-PackageText($zip, [string]$name) {
 
 $temp = [IO.Directory]::CreateTempSubdirectory('agent-package-check-')
 try {
-    $feed = Join-Path $temp.FullName 'packages'
-    foreach ($id in $ids) {
-        dotnet pack "$root/src/$id/$id.csproj" -c Release --no-build -o $feed --include-symbols --include-source -p:ContinuousIntegrationBuild=true
+    $feed = if ($OutputDirectory) {
+        (New-Item -ItemType Directory -Path $OutputDirectory).FullName
+    } else {
+        Join-Path $temp.FullName 'packages'
     }
+    foreach ($id in $ids) {
+        dotnet pack "$root/src/$id/$id.csproj" -c Release --no-build -o $feed --include-symbols --include-source `
+            -p:ContinuousIntegrationBuild=true "-p:Version=$Version" "-p:RepositoryCommit=$commit"
+    }
+    & "$PSScriptRoot/verify-package-inputs.ps1" -Directory $feed -Version $Version -Commit $commit
 
     # A fresh cache and source mapping prevent released packages masking broken local ones.
-    @'
+    @"
 <configuration>
   <packageSources>
     <clear />
-    <add key="local" value="./packages" />
+    <add key="local" value="$([Security.SecurityElement]::Escape($feed))" />
     <add key="nuget" value="https://api.nuget.org/v3/index.json" />
   </packageSources>
   <packageSourceMapping>
@@ -34,7 +49,7 @@ try {
     <packageSource key="nuget"><package pattern="*" /></packageSource>
   </packageSourceMapping>
 </configuration>
-'@ | Set-Content "$temp/NuGet.Config"
+"@ | Set-Content "$temp/NuGet.Config"
 
     $packages = @(Get-ChildItem $feed -Filter '*.nupkg')
     if ($packages.Count -ne $ids.Count) { throw 'Unexpected package count.' }
@@ -47,16 +62,6 @@ try {
             if ($id -cnotin $ids -or $metadata.projectUrl -cne $repo -or $metadata.repository.url -cne $repo -or
                 $metadata.license.InnerText -cne 'MIT' -or $metadata.readme -cne 'README.md' -or
                 $metadata.icon -cne 'icon.png') { throw "Unexpected NuGet metadata for $id." }
-
-            if (!$zip.GetEntry("lib/net10.0/$id.xml")) { throw "Missing API documentation for $id." }
-            $icons = @($zip.Entries | Where-Object { $_.FullName -in @('icon.png', 'package-icon.png') })
-            if ($icons.Count -ne 1 -or $icons[0].FullName -cne $metadata.icon) {
-                throw "Expected one root package icon for $id."
-            }
-            $icon = $icons[0].Open()
-            try {
-                if ((Get-FileHash -InputStream $icon).Hash -ne $iconHash) { throw "Wrong icon for $id." }
-            } finally { $icon.Dispose() }
 
             $readme = Read-PackageText $zip $metadata.readme
             if ($readme -cnotmatch "(?m)^dotnet add package $([regex]::Escape($id))\r?$") {

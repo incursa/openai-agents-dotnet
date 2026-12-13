@@ -129,9 +129,9 @@ dotnet test
   - `PublicAPI.Shipped.txt` additive changes require at least a minor version bump.
   - `PublicAPI.Shipped.txt` removals/compatibility changes require a major version bump.
   - `PublicAPI.Unshipped.txt` changes are allowed to track work-in-progress API additions and are not treated as release-breaking by the policy gate.
-- Publishing uses the GitHub workflow [``.github/workflows/publish-nuget-packages.yml``](.github/workflows/publish-nuget-packages.yml).
-  - Tag with `vX.Y.Z` and push, or run workflow dispatch with `version` set to `X.Y.Z`.
-  - The workflow validates policy using [``scripts/release/validate-public-api-versioning.ps1``](scripts/release/validate-public-api-versioning.ps1) before packing and pushing both packages to nuget.org.
+- The [NuGet workflow](.github/workflows/publish-nuget-packages.yml) qualifies the core, extensions and storage packages together. For a manual check, supply a stable three-part version and leave both signing options off. Tags also run qualification. Neither path publishes packages or symbols.
+  - The workflow checks [version policy](scripts/release/validate-public-api-versioning.ps1), [package contents and build outputs](scripts/release/verify-package-inputs.ps1) and [isolated consumer examples](scripts/release/test-package-readmes.ps1).
+  - Signing requests require a reviewed contract for the complete set. Every embedded library must be signed and verified before its package is signed. A package signature alone is insufficient. Public promotion requires separate owner approval of the attested candidate and independent verification of the signed result.
 - Standard CI uses [``.github/workflows/ci.yml``](.github/workflows/ci.yml) for push and pull request validation, including the blocking tests and full quality evidence lane, without publishing.
 
 ### 2) Run samples
