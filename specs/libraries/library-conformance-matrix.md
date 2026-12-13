@@ -8,6 +8,7 @@ Traceability matrix for cross-library interface quality scenarios in:
 - [``specs/libraries/agent-execution-spec.md``](agent-execution-spec.md)
 - [``specs/libraries/extensions-integration-spec.md``](extensions-integration-spec.md)
 - [``specs/libraries/mcp-spec.md``](mcp-spec.md)
+- [OpenAI audio specification](openai-audio-spec.md)
 - [``specs/libraries/openai-responses-spec.md``](openai-responses-spec.md)
 
 Status values:
@@ -45,6 +46,7 @@ Status values:
 | LIB-EXEC-SESSION-002 | Agents | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/SessionStoreTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/SessionStoreTests.cs) |
 | LIB-EXT-API-001 | Extensions | PublicApi | Covered | [``src/Incursa.OpenAI.Agents.Extensions/PublicAPI.Shipped.txt``](../../src/Incursa.OpenAI.Agents.Extensions/PublicAPI.Shipped.txt), [``tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs), [``tests/Incursa.OpenAI.Agents.Tests/RuntimeObservabilityTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/RuntimeObservabilityTests.cs) |
 | LIB-EXT-DI-001 | Extensions | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs) |
+| LIB-EXT-AUDIO-001 | Extensions | PublicApi | Covered | [Audio registration and options](../../src/Incursa.OpenAI.Agents.Extensions/PublicAPI.Shipped.txt), [`AddOpenAiAudio_AppliesConfiguredApiKeyToHttpClient`](../../tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs) |
 | LIB-EXT-OBS-001 | Extensions | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/RuntimeObservabilityTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/RuntimeObservabilityTests.cs) |
 | LIB-MCP-API-001 | Agents | PublicApi | Covered | [``src/Incursa.OpenAI.Agents/PublicAPI.Shipped.txt``](../../src/Incursa.OpenAI.Agents/PublicAPI.Shipped.txt), [``tests/Incursa.OpenAI.Agents.Tests/McpTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/McpTests.cs) |
 | LIB-MCP-AUTH-001 | Agents | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/McpTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/McpTests.cs) |
@@ -55,6 +57,12 @@ Status values:
 | LIB-MCP-ERROR-001 | Agents | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/Mcp/REQ-LIB-MCP-ERROR-001.cs``](../../tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/Mcp/REQ-LIB-MCP-ERROR-001.cs) |
 | LIB-MCP-RETRY-001 | Agents | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/McpTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/McpTests.cs) |
 | LIB-MCP-AUTHFAIL-001 | Agents | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/Mcp/REQ-LIB-MCP-AUTHFAIL-001.cs``](../../tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/Mcp/REQ-LIB-MCP-AUTHFAIL-001.cs) |
+| LIB-OAI-AUDIO-001 | OpenAI Audio | PublicApi | Covered | [Audio client and models](../../src/Incursa.OpenAI.Agents/PublicAPI.Shipped.txt), [`OpenAiAudioTests`](../../tests/Incursa.OpenAI.Agents.Tests/OpenAiAudioTests.cs) |
+| LIB-OAI-AUDIO-002 | OpenAI Audio | Behavior | Covered | [`TranscribeAsync_MapsRequestAndNormalizesResponse`](../../tests/Incursa.OpenAI.Agents.Tests/OpenAiAudioTests.cs) |
+| LIB-OAI-AUDIO-003 | OpenAI Audio | Behavior | Covered | [Speech request mapping and output formats](../../tests/Incursa.OpenAI.Agents.Tests/OpenAiAudioTests.cs) |
+| LIB-OAI-AUDIO-004 | OpenAI Audio | Behavior | Covered | [Input validation and non-seekable replay](../../tests/Incursa.OpenAI.Agents.Tests/OpenAiAudioTests.cs) |
+| LIB-OAI-AUDIO-005 | OpenAI Audio | Behavior | Covered | [`AudioOperations_TranslateSdkFailures`](../../tests/Incursa.OpenAI.Agents.Tests/OpenAiAudioTests.cs) |
+| LIB-OAI-AUDIO-006 | OpenAI Audio | Behavior | Covered | [`AudioOperations_ForwardCallerCancellation`](../../tests/Incursa.OpenAI.Agents.Tests/OpenAiAudioTests.cs) |
 | LIB-OAI-API-001 | OpenAI | PublicApi | Covered | [``src/Incursa.OpenAI.Agents/PublicAPI.Shipped.txt``](../../src/Incursa.OpenAI.Agents/PublicAPI.Shipped.txt), [``tests/Incursa.OpenAI.Agents.Tests/OpenAiResponsesTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/OpenAiResponsesTests.cs) |
 | LIB-OAI-MAP-001 | OpenAI | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/OpenAI/REQ-LIB-OAI-MAP-001.cs``](../../tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/OpenAI/REQ-LIB-OAI-MAP-001.cs) |
 | LIB-OAI-MAP-002 | OpenAI | Behavior | Covered | [``tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/OpenAI/REQ-LIB-OAI-MAP-002.cs``](../../tests/Incursa.OpenAI.Agents.Tests/RequirementHomes/OpenAI/REQ-LIB-OAI-MAP-002.cs) |
