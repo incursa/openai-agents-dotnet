@@ -1,5 +1,7 @@
 #pragma warning disable OPENAI001
 
+using System.ClientModel;
+using System.ClientModel.Primitives;
 using System.Text;
 using System.Text.Json.Nodes;
 using Incursa.OpenAI.Agents;
@@ -203,6 +205,112 @@ public sealed class OpenAiAudioTests
         Assert.Equal(1, factory.CreateCallCount);
     }
 
+    /// <summary>Speech output identifies the requested format and media type.</summary>
+    /// <intent>Allow consumers to serve generated audio with the correct content type.</intent>
+    /// <scenario>LIB-OAI-AUDIO-003</scenario>
+    /// <behavior>Omitting a format defaults to MP3 and explicit formats retain their corresponding media types.</behavior>
+    [Theory]
+    [InlineData(null, "audio/mpeg")]
+    [InlineData("mp3", "audio/mpeg")]
+    [InlineData("aac", "audio/aac")]
+    [InlineData("flac", "audio/flac")]
+    [InlineData("opus", "audio/ogg")]
+    [InlineData("pcm", "audio/pcm")]
+    [InlineData("wav", "audio/wav")]
+    public async Task GenerateSpeechAsync_ReportsOutputFormat(string? format, string mediaType)
+    {
+        OpenAiAudioClient adapter = new(new StubAudioClientFactory(new RecordingSdkAudioClient()));
+
+        OpenAiSpeechGenerationResponse response = await adapter.GenerateSpeechAsync(
+            new OpenAiSpeechGenerationRequest("speech-model", "Hello", "alloy") { Format = format },
+            CancellationToken.None);
+
+        Assert.Equal(format ?? "mp3", response.Format);
+        Assert.Equal(mediaType, response.ContentType);
+    }
+
+    /// <summary>Audio failures retain the operation and SDK diagnostics.</summary>
+    /// <intent>Keep the original exception and distinguish an available response body from an absent response.</intent>
+    /// <scenario>LIB-OAI-AUDIO-005</scenario>
+    /// <behavior>Both operations translate SDK failures and append the raw body only when available.</behavior>
+    [Theory]
+    [InlineData(true, "transcribe audio", true)]
+    [InlineData(true, "transcribe audio", false)]
+    [InlineData(false, "generate speech", true)]
+    [InlineData(false, "generate speech", false)]
+    public async Task AudioOperations_TranslateSdkFailures(bool transcribe, string operation, bool hasResponse)
+    {
+        const string body = """{"error":{"message":"Unsupported audio settings"}}""";
+        using ErrorResponse? response = hasResponse ? new ErrorResponse(body) : null;
+        ClientResultException failure = new("Request rejected", response);
+        RecordingSdkAudioClient client = new() { OnRequest = _ => throw failure };
+
+        using MemoryStream audio = new(CreateWaveBytes([1, 2]));
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => InvokeAudioAsync(client, transcribe, audio, CancellationToken.None));
+
+        Assert.Same(failure, error.InnerException);
+        Assert.Contains(operation, error.Message);
+        Assert.Contains(failure.Message, error.Message);
+        if (hasResponse)
+        {
+            Assert.Contains(body, error.Message);
+        }
+        else
+        {
+            Assert.DoesNotContain("Response body:", error.Message);
+        }
+    }
+
+    /// <summary>Cancellation reaches both SDK operations and propagates to the caller.</summary>
+    /// <intent>Keep caller cancellation distinct from service failures.</intent>
+    /// <scenario>LIB-OAI-AUDIO-006</scenario>
+    /// <behavior>The SDK receives the original token and cancellation during the call leaves the task canceled.</behavior>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AudioOperations_ForwardCallerCancellation(bool transcribe)
+    {
+        using CancellationTokenSource source = new();
+        RecordingSdkAudioClient client = new()
+        {
+            OnRequest = token =>
+            {
+                Assert.Equal(source.Token, token);
+                source.Cancel();
+                token.ThrowIfCancellationRequested();
+            },
+        };
+
+        using MemoryStream audio = new(CreateWaveBytes([1, 2]));
+        Task request = InvokeAudioAsync(client, transcribe, audio, source.Token);
+        OperationCanceledException error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+
+        Assert.True(request.IsCanceled);
+        Assert.Equal(source.Token, error.CancellationToken);
+    }
+
+    private static Task InvokeAudioAsync(RecordingSdkAudioClient client, bool transcribe, Stream audio, CancellationToken token)
+    {
+        OpenAiAudioClient adapter = new(new StubAudioClientFactory(client));
+        return transcribe
+            ? adapter.TranscribeAsync(audio, "clip.wav", new OpenAiAudioTranscriptionRequest("transcription-model"), token)
+            : adapter.GenerateSpeechAsync(new OpenAiSpeechGenerationRequest("speech-model", "Hello", "alloy"), token);
+    }
+
+    private sealed class ErrorResponse(string body) : PipelineResponse
+    {
+        public override int Status => 400;
+        public override string ReasonPhrase => "Bad Request";
+        protected override PipelineResponseHeaders HeadersCore => throw new NotSupportedException();
+        public override Stream? ContentStream { get; set; }
+        public override BinaryData Content { get; } = BinaryData.FromString(body);
+        public override BinaryData BufferContent(CancellationToken cancellationToken = default) => Content;
+        public override ValueTask<BinaryData> BufferContentAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(Content);
+        public override void Dispose() => ContentStream?.Dispose();
+    }
+
     private sealed class StubAudioClientFactory : IOpenAiSdkAudioClientFactory
     {
         private readonly RecordingSdkAudioClient client;
@@ -224,6 +332,8 @@ public sealed class OpenAiAudioTests
 
     private sealed class RecordingSdkAudioClient : IOpenAiSdkAudioClient
     {
+        public Action<CancellationToken>? OnRequest { get; init; }
+
         public string? Model { get; set; }
 
         public string? AudioFileName { get; private set; }
@@ -244,6 +354,7 @@ public sealed class OpenAiAudioTests
 
         public Task<AudioTranscription> TranscribeAudioAsync(Stream audio, string audioFileName, AudioTranscriptionOptions options, CancellationToken cancellationToken)
         {
+            OnRequest?.Invoke(cancellationToken);
             AudioFileName = audioFileName;
             TranscriptionOptions = options;
             using MemoryStream capture = new();
@@ -254,6 +365,7 @@ public sealed class OpenAiAudioTests
 
         public Task<BinaryData> GenerateSpeechAsync(string text, GeneratedSpeechVoice voice, SpeechGenerationOptions options, CancellationToken cancellationToken)
         {
+            OnRequest?.Invoke(cancellationToken);
             InputText = text;
             Voice = voice;
             SpeechOptions = options;
