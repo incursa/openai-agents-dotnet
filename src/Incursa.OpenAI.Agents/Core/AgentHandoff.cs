@@ -8,6 +8,9 @@ namespace Incursa.OpenAI.Agents;
 
 public sealed class AgentHandoff<TContext>
 {
+    /// <summary>Optional recovery message returned to the source model when the handoff callback fails.</summary>
+    public Func<Exception, string>? FailureErrorFormatter { get; init; }
+
     /// <summary>Gets or sets the handoff tool name.</summary>
     public required string Name { get; init; }
 

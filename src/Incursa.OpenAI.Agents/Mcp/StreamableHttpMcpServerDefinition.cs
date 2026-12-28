@@ -85,4 +85,7 @@ public sealed record StreamableHttpMcpServerDefinition
     /// </summary>
 
     public bool CacheToolsList { get; init; }
+
+    /// <summary>Prefer nonempty structured results, including numeric zero and false, for successful calls.</summary>
+    public bool UseStructuredContent { get; init; }
 }

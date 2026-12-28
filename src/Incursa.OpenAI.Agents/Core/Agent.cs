@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Incursa.OpenAI.Agents.Mcp;
 
 namespace Incursa.OpenAI.Agents;
@@ -8,6 +9,15 @@ namespace Incursa.OpenAI.Agents;
 
 public sealed class Agent<TContext>
 {
+    /// <summary>Additional approval policy applied to discovered local MCP tools.</summary>
+    public Func<StreamableHttpMcpServerDefinition, McpToolDescriptor, bool>? McpApprovalRequired { get; init; }
+
+    /// <summary>Input guardrails applied to all local tools on each named server.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<IToolInputGuardrail<TContext>>> McpInputGuardrails { get; init; } = new Dictionary<string, IReadOnlyList<IToolInputGuardrail<TContext>>>();
+
+    /// <summary>Output guardrails applied to all local tools on each named server.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<IToolOutputGuardrail<TContext>>> McpOutputGuardrails { get; init; } = new Dictionary<string, IReadOnlyList<IToolOutputGuardrail<TContext>>>();
+
     /// <summary>Gets or sets the unique agent name used in sessions and handoffs.</summary>
     public required string Name { get; init; }
 
@@ -25,6 +35,9 @@ public sealed class Agent<TContext>
 
     /// <summary>Gets or sets configured handoff targets.</summary>
     public IReadOnlyList<AgentHandoff<TContext>> Handoffs { get; init; } = [];
+
+    /// <summary>Hosted Responses web search, image generation and programmatic tool definitions.</summary>
+    public IReadOnlyList<JsonObject> HostedTools { get; init; } = [];
 
     /// <summary>Gets or sets hosted MCP tools that should be injected into this run.</summary>
     public IReadOnlyList<HostedMcpToolDefinition> HostedMcpTools { get; init; } = [];
@@ -65,11 +78,15 @@ public sealed class Agent<TContext>
         => new()
         {
             Name = Name,
+            McpApprovalRequired = McpApprovalRequired,
+            McpInputGuardrails = McpInputGuardrails,
+            McpOutputGuardrails = McpOutputGuardrails,
             Model = Model,
             Instructions = Instructions,
             HandoffDescription = HandoffDescription,
             Tools = tools ?? Tools,
             Handoffs = Handoffs,
+            HostedTools = HostedTools,
             HostedMcpTools = hostedMcpTools ?? HostedMcpTools,
             StreamableMcpServers = streamableMcpServers ?? StreamableMcpServers,
             Metadata = Metadata,

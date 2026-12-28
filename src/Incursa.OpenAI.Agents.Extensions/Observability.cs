@@ -83,8 +83,7 @@ internal sealed class LoggingAgentRuntimeObservationSink : IAgentRuntimeObservat
 
         logger.Log(
             level,
-            observation.Exception,
-            "Agent runtime event {EventName} session={SessionKey} agent={AgentName} turn={TurnNumber} status={Status} tool={ToolName} call={ToolCallId} response={ResponseId} durationMs={DurationMs} detail={Detail}",
+            "Agent runtime event {EventName} session={SessionKey} agent={AgentName} turn={TurnNumber} status={Status} tool={ToolName} call={ToolCallId} response={ResponseId} durationMs={DurationMs}",
             observation.EventName,
             observation.SessionKey,
             observation.AgentName,
@@ -93,8 +92,7 @@ internal sealed class LoggingAgentRuntimeObservationSink : IAgentRuntimeObservat
             observation.ToolName,
             observation.ToolCallId,
             observation.ResponseId,
-            observation.Duration?.TotalMilliseconds,
-            observation.Detail);
+            observation.Duration?.TotalMilliseconds);
 
         return ValueTask.CompletedTask;
     }
@@ -180,15 +178,14 @@ internal sealed class LoggingMcpObservationSink : IMcpObservationSink
 
         logger.Log(
             level,
-            "MCP {Method} server={ServerLabel} tool={ToolName} attempt={Attempt} outcome={Outcome} status={StatusCode} durationMs={DurationMs} detail={Detail}",
+            "MCP {Method} server={ServerLabel} tool={ToolName} attempt={Attempt} outcome={Outcome} status={StatusCode} durationMs={DurationMs}",
             observation.Method,
             observation.ServerLabel,
             observation.ToolName,
             observation.Attempt,
             observation.Outcome,
             observation.StatusCode,
-            observation.Duration.TotalMilliseconds,
-            observation.Detail);
+            observation.Duration.TotalMilliseconds);
 
         return ValueTask.CompletedTask;
     }

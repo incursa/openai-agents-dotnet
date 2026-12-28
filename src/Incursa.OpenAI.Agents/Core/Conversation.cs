@@ -49,6 +49,9 @@ public enum AgentRunStatus
 
     /// <summary>Run ended while cancelled.</summary>
     Cancelled,
+
+    /// <summary>A replayable provider deadline paused the run.</summary>
+    Checkpoint,
 }
 
 /// <summary>
@@ -117,6 +120,14 @@ public enum ToolOriginType
 /// </summary>
 public sealed record ToolOrigin
 {
+    /// <summary>Parent program call identifier for a program-owned function.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProgramCallId { get; init; }
+
+    /// <summary>Opaque recipient identity used to bind an MCP approval to its discovery target.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecipientId { get; init; }
+
     /// <summary>Creates an origin with only the origin type.</summary>
     [JsonConstructor]
     public ToolOrigin(ToolOriginType type)
@@ -494,6 +505,36 @@ public sealed record AgentModelInputFilterContext<TContext>
 
 public sealed record AgentRunOptions<TContext>
 {
+    /// <summary>Optional automatic Responses compaction after a completed run.</summary>
+    public OpenAiResponsesCompaction? Compaction { get; init; }
+
+    /// <summary>Number of additional model attempts allowed within one turn.</summary>
+    public int MaxModelRetries { get; init; }
+
+    /// <summary>Decide whether to retry given the failure, one-based attempt and unsafe replay flag.</summary>
+    public Func<Exception, int, bool, ModelRetryDecision>? ModelRetryPolicy { get; init; }
+
+    /// <summary>Check destination input guardrails after each handoff.</summary>
+    public bool RunHandoffInputGuardrails { get; init; }
+
+    /// <summary>Controls whether initial guardrails receive prepared text or input items.</summary>
+    public InputGuardrailInputFormat? InputGuardrailInputFormat { get; init; }
+
+    /// <summary>Fallback text for an output withheld by a guardrail.</summary>
+    public string? OutputGuardrailBlockedMessage { get; init; }
+
+    /// <summary>Allow recovery with a final answer after exhausting the turn budget.</summary>
+    public Func<AgentRunState<TContext>, CancellationToken, ValueTask<AgentFinalOutput?>>? MaxTurnsHandlerAsync { get; init; }
+
+    /// <summary>Recover a rejected structured response with a replacement final answer.</summary>
+    public Func<AgentFinalOutput, CancellationToken, ValueTask<AgentFinalOutput>>? InvalidOutputHandlerAsync { get; init; }
+
+    /// <summary>Supply additional user messages while this run is active.</summary>
+    public AgentRunInputQueue? InputQueue { get; init; }
+
+    /// <summary>Use a shared queue in place of a local input queue.</summary>
+    public RemoteAgentRunInputQueue? RemoteInputQueue { get; init; }
+
     /// <summary>Creates default run options.</summary>
     public AgentRunOptions()
         : this(null, null, AgentHandoffHistoryMode.PreserveFullHistory, null, null, ReasoningItemIdPolicy.Preserve, null, null)
@@ -552,6 +593,9 @@ public sealed record AgentRunOptions<TContext>
 
 public sealed record AgentToolErrorContext
 {
+    /// <summary>Original function failure for trusted formatters. This may contain sensitive data.</summary>
+    public Exception? Error { get; init; }
+
     /// <summary>Creates a tool error context.</summary>
     public AgentToolErrorContext(string kind, string toolType, string toolName, string callId, string defaultMessage)
         : this(kind, toolType, toolName, callId, defaultMessage, ToolOriginMetadata.FromToolType(toolType))
@@ -627,6 +671,10 @@ public sealed record AgentApprovalResponse
 
 public sealed record AgentPendingApproval<TContext>
 {
+    /// <summary>Dispatch began without a committed output. Verify the external outcome before retrying.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InvocationStarted { get; init; }
+
     /// <summary>Creates a pending approval request for a default function tool call.</summary>
     public AgentPendingApproval(Agent<TContext> agent, string toolName, string toolCallId)
         : this(agent, toolName, toolCallId, null, null, "function", new ToolOrigin(ToolOriginType.Function))
@@ -706,6 +754,56 @@ public sealed record AgentPendingApproval<TContext>
 
 public sealed record AgentRunState<TContext>
 {
+    /// <summary>Provider reason for an intermediate checkpoint.</summary>
+    public string? CheckpointReason { get; init; }
+
+    /// <summary>Guardrail evaluations completed through this checkpoint.</summary>
+    public IReadOnlyList<GuardrailResult> GuardrailResults { get; init; } = [];
+
+    /// <summary>User messages staged for the next model call.</summary>
+    public IReadOnlyList<string> PendingInput { get; init; } = [];
+
+    /// <summary>Transfer to complete after pending tool decisions.</summary>
+    public AgentConversationItem? PendingHandoff { get; init; }
+
+    /// <summary>Whether destination input checks must remain enabled on resume.</summary>
+    public bool RequiresHandoffInputGuardrails { get; init; }
+
+    /// <summary>Turn budget recorded when the run paused.</summary>
+    public int? MaxTurns { get; init; }
+
+    /// <summary>Whether another model request fits the turn budget.</summary>
+    public bool HasRemainingTurns => MaxTurns is null || TurnsExecuted < MaxTurns;
+
+    /// <summary>Whether a deadline renewal is staged for the next model call.</summary>
+    public bool RenewReasoningDeadline { get; init; }
+
+    /// <summary>Request a fresh reasoning window without resetting the turn budget.</summary>
+    public AgentRunState<TContext> RenewDeadline()
+    {
+        if (CheckpointReason != OpenAiPersistentReasoning.Expired || !HasRemainingTurns || PendingInput.Count > 0)
+        {
+            throw new InvalidOperationException("A renewal must precede follow-up messages at a resumable reasoning deadline.");
+        }
+
+        return this with { RenewReasoningDeadline = true };
+    }
+
+    /// <summary>Return a new checkpoint with additional user input staged after tool decisions.</summary>
+    public AgentRunState<TContext> AddInput(string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        if (!HasRemainingTurns || (CheckpointReason is null && PendingApprovals.Count == 0 && PendingHandoff is null))
+        {
+            throw new InvalidOperationException("Input requires a resumable checkpoint with remaining turns.");
+        }
+
+        return this with { PendingInput = [.. PendingInput, text] };
+    }
+
+    /// <summary>Gets the model usage recorded for this operation.</summary>
+    public AgentUsage Usage { get; init; } = new();
+
     /// <summary>Creates run state with no previous response id and no pending approvals.</summary>
     public AgentRunState(string sessionKey, Agent<TContext> currentAgent, IReadOnlyList<AgentConversationItem> conversation, int turnsExecuted)
         : this(sessionKey, currentAgent, conversation, turnsExecuted, null, [])
@@ -927,7 +1025,7 @@ public sealed record AgentRunRequest<TContext>
         IReadOnlyList<AgentApprovalResponse>? approvalResponses,
         int? maxTurns,
         AgentRunOptions<TContext>? options)
-        => new(state.CurrentAgent, context, null, null, state, approvalResponses, state.SessionKey, maxTurns ?? Math.Max(state.TurnsExecuted + 1, 8), options, null);
+        => new(state.CurrentAgent, context, null, null, state, approvalResponses, state.SessionKey, maxTurns ?? state.MaxTurns ?? Math.Max(state.TurnsExecuted + 1, 8), options, null);
 
     /// <summary>Creates a request to resume an approved tool call.</summary>
     public static AgentRunRequest<TContext> ResumeApproved(
@@ -1098,6 +1196,9 @@ public sealed record AgentToolCall<TContext>
 
 public sealed record AgentHandoffRequest<TContext>
 {
+    /// <summary>Underlying function call identifier, when supplied by the model.</summary>
+    public string? CallId { get; init; }
+
     /// <summary>Creates a handoff request with defaults.</summary>
     public AgentHandoffRequest(string handoffName, Agent<TContext> targetAgent)
         : this(handoffName, targetAgent, null, null)
@@ -1196,6 +1297,14 @@ public sealed record AgentTurnRequest<TContext>
 
 public sealed record AgentTurnResponse<TContext>
 {
+    internal bool ContinueTurn { get; init; }
+
+    /// <summary>Provider reason for an intermediate checkpoint.</summary>
+    public string? CheckpointReason { get; init; }
+
+    /// <summary>Gets the model usage recorded for this operation.</summary>
+    public AgentUsage Usage { get; init; } = new();
+
     /// <summary>Creates an empty turn response.</summary>
     public AgentTurnResponse()
         : this(null, [], [], [], null, null)
@@ -1247,6 +1356,15 @@ public sealed record AgentTurnResponse<TContext>
 
 public sealed record AgentRunResult<TContext>
 {
+    /// <summary>Provider reason for an intermediate checkpoint.</summary>
+    public string? CheckpointReason { get; init; }
+
+    /// <summary>Guardrail evaluations completed through this checkpoint.</summary>
+    public IReadOnlyList<GuardrailResult> GuardrailResults { get; init; } = [];
+
+    /// <summary>Gets the model usage recorded for this operation.</summary>
+    public AgentUsage Usage { get; init; } = new();
+
     /// <summary>Creates a run result with full execution values.</summary>
     public AgentRunResult(
         AgentRunStatus status,
@@ -1314,7 +1432,7 @@ public sealed record AgentRunResult<TContext>
     public bool HasFinalOutput => FinalOutput is not null;
 
     /// <summary>Gets whether execution was interrupted.</summary>
-    public bool IsInterrupted => Status is AgentRunStatus.ApprovalRequired or AgentRunStatus.GuardrailTriggered or AgentRunStatus.MaxTurnsExceeded or AgentRunStatus.Cancelled;
+    public bool IsInterrupted => Status is AgentRunStatus.ApprovalRequired or AgentRunStatus.GuardrailTriggered or AgentRunStatus.MaxTurnsExceeded or AgentRunStatus.Cancelled or AgentRunStatus.Checkpoint;
 }
 
 /// <summary>
@@ -1323,6 +1441,9 @@ public sealed record AgentRunResult<TContext>
 
 public sealed record AgentStreamEvent
 {
+    /// <summary>Per-request usage on a terminal Responses event, when available.</summary>
+    public AgentUsage? Usage { get; init; }
+
     /// <summary>Creates a stream event with required values.</summary>
     public AgentStreamEvent(string eventType, string agentName)
         : this(eventType, agentName, null, null, null, null)

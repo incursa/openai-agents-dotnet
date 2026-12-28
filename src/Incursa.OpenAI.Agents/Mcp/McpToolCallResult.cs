@@ -82,4 +82,7 @@ public sealed record McpToolCallResult
     /// </summary>
 
     public JsonNode? Meta { get; init; }
+
+    /// <summary>Whether the server flagged the tool result as an error.</summary>
+    public bool IsError { get; init; }
 }

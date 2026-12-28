@@ -52,5 +52,7 @@ public sealed record OpenAiResponsesRequest
     /// <summary>Gets or sets whether streaming is requested for the call.</summary>
     public bool Stream { get; init; }
 
+    internal bool SingleAttempt { get; init; }
+
     internal CreateResponseOptions? Options { get; init; }
 }

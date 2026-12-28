@@ -13,3 +13,13 @@ public interface IAgentSessionStore
     /// <param name="cancellationToken">Cancellation token.</param>
     ValueTask SaveAsync(AgentSession session, CancellationToken cancellationToken);
 }
+
+/// <summary>Session store that accepts the caller's run context on each operation.</summary>
+public interface IContextualAgentSessionStore<TContext> : IAgentSessionStore
+{
+    /// <summary>Load the history in the supplied run context.</summary>
+    ValueTask<AgentSession?> LoadAsync(string sessionKey, TContext context, CancellationToken cancellationToken);
+
+    /// <summary>Persist the checkpoint in the supplied run context.</summary>
+    ValueTask SaveAsync(AgentSession session, TContext context, CancellationToken cancellationToken);
+}

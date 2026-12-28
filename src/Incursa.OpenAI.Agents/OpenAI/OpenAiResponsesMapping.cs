@@ -29,7 +29,8 @@ internal sealed class OpenAiResponsesRequestMapper
         AgentTurnRequest<TContext> request,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(request.Agent.Model))
+        string model = request.Agent.Model ?? OpenAiModelDefaults.DefaultModel;
+        if (string.IsNullOrWhiteSpace(model))
         {
             throw new InvalidOperationException($"Agent '{request.Agent.Name}' must specify a model for OpenAI Responses runs.");
         }
@@ -43,9 +44,9 @@ internal sealed class OpenAiResponsesRequestMapper
 
         CreateResponseOptions requestOptions = new()
         {
-            Model = request.Agent.Model,
+            Model = model,
             Instructions = instructions,
-            PreviousResponseId = request.PreviousResponseId,
+            PreviousResponseId = OpenAiResponsesResponseMapper.NormalizeId(request.PreviousResponseId),
         };
 
         requestOptions.Metadata["session_key"] = request.SessionKey;
@@ -60,13 +61,68 @@ internal sealed class OpenAiResponsesRequestMapper
 
         Dictionary<string, AgentHandoff<TContext>> handoffMap = new(StringComparer.Ordinal);
 
-        foreach (IAgentTool<TContext> tool in request.Agent.Tools)
+        HashSet<string> hosted = new(StringComparer.Ordinal);
+        foreach (var definition in request.Agent.HostedTools)
         {
-            requestOptions.Tools.Add(ResponseTool.CreateFunctionTool(
+            string? type = definition["type"]?.GetValue<string>();
+            if (type is not ("programmatic_tool_calling" or "web_search" or "image_generation") || !hosted.Add(type))
+            {
+                throw new InvalidOperationException("Unknown or duplicate hosted Responses tool.");
+            }
+
+            requestOptions.Tools.Add(OpenAiSdkSerialization.ReadModel<ResponseTool>(definition));
+        }
+
+        bool programmatic = hosted.Contains("programmatic_tool_calling");
+        bool callable = false;
+        HashSet<string> functions = new(StringComparer.Ordinal);
+        foreach (IAgentTool<TContext> tool in request.Agent.Tools.ToArray())
+        {
+            if (!await tool.IsEnabledAsync(new AgentToolAvailabilityContext<TContext>(request.Agent, request.Context, request.SessionKey, request.Conversation), cancellationToken).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            if (!functions.Add(tool.Name))
+            {
+                throw new InvalidOperationException("Multiple enabled tools have the same name.");
+            }
+
+            var function = ResponseTool.CreateFunctionTool(
                 tool.Name,
                 BinaryData.FromString((tool.InputSchema?.DeepClone() ?? CreateDefaultToolSchema()).ToJsonString(SerializerOptions)),
                 strictModeEnabled: null,
-                functionDescription: tool.Description));
+                functionDescription: tool.Description);
+            if (tool is AgentTool<TContext> local)
+            {
+                if (local.AllowedCallers is { } callers)
+                {
+                    if (callers.Count == 0 || callers.Any(caller => caller is not ("direct" or "programmatic")))
+                    {
+                        throw new ArgumentException("Invalid function callers.", nameof(request));
+                    }
+
+                    callable |= callers.Contains("programmatic");
+                    function.Patch.Set("$.allowed_callers"u8, BinaryData.FromObjectAsJson(callers));
+                }
+
+                if (local.OutputSchema is { } schema)
+                {
+                    if (schema["type"]?.ToString() != "object" && !(schema["type"] is JsonArray types && types.Count == 1 && types[0]?.ToString() == "object"))
+                    {
+                        throw new ArgumentException("Tool output schemas must describe objects.", nameof(request));
+                    }
+
+                    function.Patch.Set("$.output_schema"u8, BinaryData.FromString(schema.ToJsonString()));
+                }
+            }
+
+            requestOptions.Tools.Add(function);
+        }
+
+        if (programmatic && !callable)
+        {
+            throw new InvalidOperationException("Programmatic tool calling requires an enabled program-callable function.");
         }
 
         foreach (AgentHandoff<TContext> handoff in request.Agent.Handoffs)
@@ -77,6 +133,11 @@ internal sealed class OpenAiResponsesRequestMapper
             }
 
             string toolName = handoff.ToolNameOverride ?? ToHandoffToolName(handoff.TargetAgent.Name);
+            if (!functions.Add(toolName))
+            {
+                throw new InvalidOperationException("Handoff and tool names must be unique.");
+            }
+
             handoffMap[toolName] = handoff;
 
             requestOptions.Tools.Add(ResponseTool.CreateFunctionTool(
@@ -107,11 +168,93 @@ internal sealed class OpenAiResponsesRequestMapper
                 jsonSchemaIsStrict: true);
         }
 
-        ApplyModelSettings(ref requestOptions, request.Agent.ModelSettings);
-        return new OpenAiResponsesTurnPlan<TContext>(requestOptions, request.Agent, handoffMap);
+        JsonObject settings = OpenAiModelDefaults.Resolve(model, request.Agent.ModelSettings);
+        if (OpenAiPersistentReasoning.Validate(request.Agent, request.Conversation.Any(item => OpenAiPersistentReasoning.IsTiming(item.ItemType))))
+        {
+            if (options.PreviousResponseId is not null)
+            {
+                throw new InvalidOperationException("Persistent reasoning requires local history.");
+            }
+
+            OpenAiPersistentReasoning.ValidateUpdates(request.Conversation);
+            requestOptions.PreviousResponseId = null;
+            requestOptions.Tools.Add(OpenAiSdkSerialization.ReadModel<ResponseTool>(new JsonObject { ["type"] = "clock" }));
+            (settings["include"] ??= new JsonArray()).AsArray().Add("reasoning.encrypted_content");
+        }
+
+        if (requestOptions.Tools.Count == 0 && settings["prompt"] is null)
+        {
+            settings.Remove("parallel_tool_calls");
+        }
+
+        if (settings["tool_choice"] is JsonValue choice && choice.TryGetValue<string>(out string? name)
+            && name is not ("auto" or "required" or "none"))
+        {
+            if (name == "programmatic_tool_calling" && !programmatic && !functions.Contains(name))
+            {
+                throw new InvalidOperationException("The programmatic tool is unavailable.");
+            }
+
+            settings["tool_choice"] = functions.Contains(name) && !hosted.Contains(name) && !(name == "mcp" && request.Agent.HostedMcpTools.Count > 0)
+                ? new JsonObject { ["type"] = "function", ["name"] = name }
+                : new JsonObject { ["type"] = name };
+        }
+
+        if (settings.Remove("include", out JsonNode? includes) && includes is JsonArray entries)
+        {
+            foreach (string entry in entries.Select(value => value!.GetValue<string>()).Distinct(StringComparer.Ordinal))
+            {
+                requestOptions.IncludedProperties.Add(entry);
+            }
+        }
+
+        ApplyModelSettings(ref requestOptions, settings);
+        var plan = new OpenAiResponsesTurnPlan<TContext>(requestOptions, request.Agent, handoffMap);
+        foreach (var item in request.Conversation)
+        {
+            if (item.ItemType == "program" && item.ToolCallId is string id)
+            {
+                plan.ActivePrograms.Add(id);
+            }
+            else if (item.ItemType == "program_output" && item.ToolCallId is string completed)
+            {
+                plan.ActivePrograms.Remove(completed);
+            }
+        }
+
+        return plan;
     }
 
     private static async ValueTask<IReadOnlyList<ResponseItem>> BuildInputItemsAsync<TContext>(
+        AgentTurnRequest<TContext> request,
+        AgentRunOptions<TContext> options,
+        CancellationToken cancellationToken)
+    {
+        var conversation = await PrepareConversationAsync(request, options, cancellationToken).ConfigureAwait(false);
+        return MapInput(conversation, options.ReasoningItemIdPolicy);
+    }
+
+    internal static IReadOnlyList<ResponseItem> MapInput(IReadOnlyList<AgentConversationItem> conversation, ReasoningItemIdPolicy policy)
+    {
+        List<ResponseItem> input = [];
+        AgentConversationItem? previous = null;
+        foreach (AgentConversationItem item in conversation)
+        {
+            if (item.ItemType == AgentItemTypes.ApprovalRequired
+                || (item.ItemType == AgentItemTypes.FinalOutput && previous?.ItemType == AgentItemTypes.MessageOutput
+                    && previous.Role == item.Role && previous.Text == item.Text && previous.AgentName == item.AgentName))
+            {
+                continue;
+            }
+
+            previous = item;
+            input.Add(MapConversationItem(item, policy));
+        }
+
+        return input;
+    }
+
+    internal static async ValueTask<IReadOnlyList<AgentConversationItem>> PrepareConversationAsync<TContext>(
         AgentTurnRequest<TContext> request,
         AgentRunOptions<TContext> options,
         CancellationToken cancellationToken)
@@ -146,18 +289,32 @@ internal sealed class OpenAiResponsesRequestMapper
                 cancellationToken).ConfigureAwait(false);
         }
 
-        List<ResponseItem> input = [];
-        foreach (AgentConversationItem item in conversation)
-        {
-            input.Add(MapConversationItem(item, options.ReasoningItemIdPolicy));
-        }
-
-        return input;
+        return conversation;
     }
 
     private static ResponseItem MapConversationItem(AgentConversationItem item, ReasoningItemIdPolicy reasoningItemIdPolicy)
         => item.ItemType switch
         {
+            _ when (OpenAiPersistentReasoning.IsTiming(item.ItemType) || item.ItemType is "compacted_input" or "compaction" or "mcp_call" or "program" or "program_output" or "web_search_call" or "image_generation_call" or AgentItemTypes.McpListTools)
+                && item.Data is JsonObject raw => Replay(raw),
+            "mcp_approval_request" => OpenAiSdkSerialization.ReadModel<ResponseItem>(new JsonObject
+            {
+                ["type"] = item.ItemType,
+                ["id"] = item.ToolCallId,
+                ["server_label"] = item.ToolOrigin?.McpServerName,
+                ["name"] = item.Name,
+                ["arguments"] = item.Data?.ToJsonString(SerializerOptions) ?? "{}",
+            }),
+            "mcp_approval_response" => OpenAiSdkSerialization.ReadModel<ResponseItem>(new JsonObject
+            {
+                ["type"] = item.ItemType,
+                ["approval_request_id"] = item.ToolCallId,
+                ["approve"] = item.Data?.DeepClone(),
+                ["reason"] = item.Text,
+            }),
+            AgentItemTypes.HandoffRequested when item.ToolCallId is not null => CreateFunctionCallItem(item),
+            AgentItemTypes.HandoffOccurred when item.ToolCallId is not null => CreateFunctionCallOutputItem(item with { Text = $"Transferred to {item.AgentName}." }),
+            AgentItemTypes.ApprovalRejected when item.ToolCallId is not null => CreateFunctionCallOutputItem(item),
             AgentItemTypes.UserInput or AgentItemTypes.MessageOutput or AgentItemTypes.FinalOutput or AgentItemTypes.GuardrailTripwire or AgentItemTypes.ApprovalRejected
                 => CreateMessageItem(item),
             AgentItemTypes.ToolCall
@@ -177,6 +334,18 @@ internal sealed class OpenAiResponsesRequestMapper
             }),
         };
 
+    private static ResponseItem Replay(JsonObject raw)
+    {
+        var copy = raw.DeepClone().AsObject();
+        copy.Remove("created_by");
+        if (copy["id"]?.ToString() == "__fake_id__")
+        {
+            copy.Remove("id");
+        }
+
+        return OpenAiSdkSerialization.ReadModel<ResponseItem>(copy);
+    }
+
     private static MessageResponseItem CreateMessageItem(AgentConversationItem item)
     {
         ResponseContentPart contentPart = item.Role == "assistant"
@@ -190,6 +359,11 @@ internal sealed class OpenAiResponsesRequestMapper
             "developer" => ResponseItem.CreateDeveloperMessageItem([contentPart]),
             _ => ResponseItem.CreateUserMessageItem([contentPart]),
         };
+
+        if (item.Role == "assistant" && item.Status is "commentary" or "final_answer")
+        {
+            message.Patch.Set("$.phase"u8, item.Status);
+        }
 
         return message;
     }
@@ -206,6 +380,11 @@ internal sealed class OpenAiResponsesRequestMapper
             toolCall.Status = status;
         }
 
+        if (item.ToolOrigin?.ProgramCallId is string program)
+        {
+            toolCall.Patch.Set("$.caller"u8, BinaryData.FromObjectAsJson(new { type = "program", caller_id = program }));
+        }
+
         return toolCall;
     }
 
@@ -218,6 +397,11 @@ internal sealed class OpenAiResponsesRequestMapper
         if (TryParseFunctionCallOutputStatus(item.Status, out FunctionCallOutputStatus status))
         {
             toolOutput.Status = status;
+        }
+
+        if (item.ToolOrigin?.ProgramCallId is string program)
+        {
+            toolOutput.Patch.Set("$.caller"u8, BinaryData.FromObjectAsJson(new { type = "program", caller_id = program }));
         }
 
         return toolOutput;
@@ -264,7 +448,10 @@ internal sealed class OpenAiResponsesRequestMapper
 
         tool.AuthorizationToken = resolved.Authorization;
         tool.ServerDescription = resolved.Description;
-        tool.Headers = resolved.Headers is null ? null : new Dictionary<string, string>(resolved.Headers, StringComparer.Ordinal);
+        if (resolved.Headers is not null)
+        {
+            tool.Headers = new Dictionary<string, string>(resolved.Headers, StringComparer.Ordinal);
+        }
         tool.ToolCallApprovalPolicy = resolved.ApprovalRequired
             ? GlobalMcpToolCallApprovalPolicy.AlwaysRequireApproval
             : GlobalMcpToolCallApprovalPolicy.NeverRequireApproval;
@@ -277,18 +464,17 @@ internal sealed class OpenAiResponsesRequestMapper
         return tool;
     }
 
-    private static void ApplyModelSettings(ref CreateResponseOptions options, IReadOnlyDictionary<string, object?> modelSettings)
+    private static void ApplyModelSettings(ref CreateResponseOptions options, JsonObject modelSettings)
     {
         ref JsonPatch patch = ref options.Patch;
-        foreach (KeyValuePair<string, object?> pair in modelSettings)
+        foreach (var pair in modelSettings)
         {
             if (IsExplicitTopLevelField(pair.Key))
             {
                 continue;
             }
 
-            JsonNode? node = JsonSerializer.SerializeToNode(pair.Value, SerializerOptions);
-            ApplyJsonPatchValue(ref patch, BuildJsonPath(pair.Key), node);
+            ApplyJsonPatchValue(ref patch, BuildJsonPath(pair.Key), pair.Value);
         }
     }
 
@@ -359,7 +545,8 @@ internal sealed class OpenAiResponsesRequestMapper
 
     private static IReadOnlyList<AgentConversationItem> NormalizeConversationForHandoff(IReadOnlyList<AgentConversationItem> conversation)
         => conversation
-            .Where(item => item.ItemType is not AgentItemTypes.ToolCall
+            .Where(item => !OpenAiPersistentReasoning.IsTiming(item.ItemType) && item.ItemType is not AgentItemTypes.ToolCall
+                and not "program" and not "program_output"
                 and not AgentItemTypes.ToolOutput
                 and not AgentItemTypes.Reasoning
                 and not AgentItemTypes.ApprovalRequired
@@ -375,7 +562,7 @@ internal sealed class OpenAiResponsesRequestMapper
     private static JsonObject NormalizeReasoningNode(JsonNode? node, ReasoningItemIdPolicy policy)
     {
         JsonObject clone = node?.DeepClone() as JsonObject ?? new JsonObject { ["type"] = "reasoning" };
-        if (policy == ReasoningItemIdPolicy.Omit)
+        if (policy == ReasoningItemIdPolicy.Omit || clone["id"]?.ToString() == "__fake_id__")
         {
             clone.Remove("id");
         }

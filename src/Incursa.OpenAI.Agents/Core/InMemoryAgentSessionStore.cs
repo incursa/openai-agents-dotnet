@@ -37,7 +37,7 @@ public sealed class InMemoryAgentSessionStore : IVersionedAgentSessionStore
             {
                 if (options.CleanupExpiredOnLoad)
                 {
-                    sessions.TryRemove(sessionKey, out _);
+                    sessions.TryRemove(new KeyValuePair<string, AgentSession>(sessionKey, session));
                 }
 
                 return ValueTask.FromResult<AgentSession?>(null);
@@ -60,7 +60,8 @@ public sealed class InMemoryAgentSessionStore : IVersionedAgentSessionStore
     public ValueTask SaveAsync(AgentSession session, CancellationToken cancellationToken)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        sessions.AddOrUpdate(
+        cancellationToken.ThrowIfCancellationRequested();
+        AgentSession saved = sessions.AddOrUpdate(
             session.SessionKey,
             _ => PrepareForSave(session, null, options, now),
             (_, existing) =>
@@ -72,7 +73,7 @@ public sealed class InMemoryAgentSessionStore : IVersionedAgentSessionStore
 
                 return PrepareForSave(session, existing, options, now);
             });
-
+        ApplySavedState(session, saved.Clone());
         return ValueTask.CompletedTask;
     }
 
@@ -93,7 +94,7 @@ public sealed class InMemoryAgentSessionStore : IVersionedAgentSessionStore
                 continue;
             }
 
-            if (sessions.TryRemove(pair.Key, out _))
+            if (sessions.TryRemove(pair))
             {
                 removed++;
             }
@@ -109,50 +110,11 @@ public sealed class InMemoryAgentSessionStore : IVersionedAgentSessionStore
         clone.UpdatedUtc = now;
         clone.Version = (existing?.Version ?? 0) + 1;
         clone.ExpiresUtc = CalculateExpiry(clone, options, now);
-        ApplySavedState(source, clone);
         return clone;
     }
 
     internal static AgentSession TrimSession(AgentSession session, AgentSessionStoreOptions options)
-    {
-        AgentSession clone = session.Clone();
-        if (options.CompactionMode == Sessions.None)
-        {
-            return clone;
-        }
-
-        var originalCount = clone.Conversation.Count;
-        var startIndex = 0;
-
-        if (options.MaxTurns is int maxTurns && maxTurns > 0)
-        {
-            var userInputIndexes = clone.Conversation
-                .Select((item, index) => (item, index))
-                .Where(pair => pair.item.ItemType == AgentItemTypes.UserInput)
-                .Select(pair => pair.index)
-                .ToArray();
-
-            if (userInputIndexes.Length > maxTurns)
-            {
-                startIndex = Math.Max(startIndex, userInputIndexes[^maxTurns]);
-            }
-        }
-
-        if (startIndex > 0)
-        {
-            clone.Conversation = clone.Conversation.Skip(startIndex).ToList();
-        }
-
-        if (options.MaxConversationItems is int maxConversationItems
-            && maxConversationItems > 0
-            && clone.Conversation.Count > maxConversationItems)
-        {
-            clone.Conversation = clone.Conversation.Skip(clone.Conversation.Count - maxConversationItems).ToList();
-        }
-
-        clone.TrimmedItemCount += Math.Max(0, originalCount - clone.Conversation.Count);
-        return clone;
-    }
+        => session.Compact(options);
 
     internal static void ApplySavedState(AgentSession target, AgentSession saved)
     {

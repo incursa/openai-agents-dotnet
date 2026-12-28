@@ -22,6 +22,9 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
     private readonly bool cacheToolsList;
     private readonly McpAuthContext authContext;
     private readonly McpClientOptions options;
+    private readonly object cacheLock = new();
+    private long generation;
+    private string? sessionId;
     private IReadOnlyList<McpToolDescriptor>? cachedTools;
 
     /// <summary>
@@ -60,6 +63,10 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
         this.toolFilter = toolFilter;
         this.cacheToolsList = cacheToolsList;
         this.options = options ?? new McpClientOptions();
+        if (this.options.MaxListPages is <= 0 || this.options.MaxRetryDelay < TimeSpan.Zero || this.options.RetryDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options));
+        }
     }
 
     /// <summary>
@@ -87,48 +94,103 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
 
     public async Task<IReadOnlyList<McpToolDescriptor>> ListToolsAsync(CancellationToken cancellationToken)
     {
-        // Reuse cached tool metadata if enabled and already available.
-        if (cacheToolsList && cachedTools is not null)
+        cancellationToken.ThrowIfCancellationRequested();
+        long refresh;
+        IReadOnlyList<McpToolDescriptor>? descriptors;
+        lock (cacheLock)
         {
-            return cachedTools;
+            descriptors = cachedTools;
+            refresh = descriptors is null ? ++generation : generation;
         }
 
-        JsonObject? response = await SendAsync("tools/list", null, new StreamableHttpMcpRequest("tools/list", new JsonObject()), cancellationToken).ConfigureAwait(false);
-
-        if (response?["tools"] is not JsonArray toolsArray)
+        if (descriptors is null)
         {
-            return Array.Empty<McpToolDescriptor>();
+            descriptors = await FetchToolsAsync(cancellationToken).ConfigureAwait(false);
+            lock (cacheLock)
+            {
+                if (cacheToolsList && generation == refresh)
+                {
+                    cachedTools = descriptors;
+                }
+            }
         }
 
-        List<McpToolDescriptor> tools = new();
-        foreach (JsonObject toolNode in toolsArray.OfType<JsonObject>())
+        List<McpToolDescriptor> tools = [];
+        foreach (var tool in descriptors)
         {
-            // Convert raw tool RPC payload into a strongly typed descriptor.
-            McpToolDescriptor descriptor = new(
-                toolNode["name"]?.GetValue<string>() ?? string.Empty,
-                toolNode["description"]?.GetValue<string>(),
-                toolNode["inputSchema"],
-                toolNode["approval_required"]?.GetValue<bool>() ?? false);
-
+            cancellationToken.ThrowIfCancellationRequested();
+            var descriptor = tool with
+            {
+                InputSchema = tool.InputSchema?.DeepClone(),
+                Annotations = tool.Annotations?.DeepClone().AsObject(),
+            };
             try
             {
-                // Dynamic tool filters can short-circuit noisy tools; failures are intentionally non-fatal.
                 if (toolFilter is null || await toolFilter.AllowsAsync(ServerLabel, authContext, descriptor, cancellationToken).ConfigureAwait(false))
                 {
                     tools.Add(descriptor);
                 }
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Dynamic filter failures should not take down tool discovery.
+                // A failed filter excludes only this tool.
             }
         }
 
-        // Persist filter result when cache is enabled to avoid repeated list calls in the same executor lifetime.
-        if (cacheToolsList)
+        return tools;
+    }
+
+    /// <summary>Invalidate cached discovery, including listings currently in flight.</summary>
+    public void InvalidateToolsCache()
+    {
+        lock (cacheLock)
         {
-            cachedTools = tools;
+            generation++;
+            cachedTools = null;
         }
+    }
+
+    private async Task<IReadOnlyList<McpToolDescriptor>> FetchToolsAsync(CancellationToken cancellationToken)
+    {
+        List<McpToolDescriptor> tools = [];
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        string? pageToken = null;
+        do
+        {
+            if (seen.Count >= options.MaxListPages)
+            {
+                throw new McpServerException(ServerLabel, "tools/list", null, "MCP tool listing exceeded the configured page limit.");
+            }
+
+            JsonObject parameters = new();
+            if (pageToken is not null)
+            {
+                parameters["cursor"] = pageToken;
+            }
+
+            var response = await SendAsync("tools/list", null, new StreamableHttpMcpRequest("tools/list", parameters), cancellationToken).ConfigureAwait(false);
+            if (response?["tools"] is JsonArray page)
+            {
+                foreach (var node in page.OfType<JsonObject>())
+                {
+                    tools.Add(new McpToolDescriptor(
+                        node["name"]?.GetValue<string>() ?? string.Empty,
+                        node["description"]?.GetValue<string>(),
+                        node["inputSchema"]?.DeepClone(),
+                        node["approval_required"]?.GetValue<bool>() ?? false)
+                    {
+                        Annotations = node["annotations"]?.DeepClone() as JsonObject,
+                    });
+                }
+            }
+
+            pageToken = (response?["nextCursor"] ?? response?["next_cursor"])?.GetValue<string>();
+            if (pageToken is not null && !seen.Add(pageToken))
+            {
+                throw new McpServerException(ServerLabel, "tools/list", null, "MCP server repeated a page token.");
+            }
+        }
+        while (pageToken is not null);
 
         return tools;
     }
@@ -250,7 +312,16 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
             if (meta is not null)
             {
                 JsonObject obj = mergedArgs as JsonObject ?? new JsonObject();
-                obj["_meta"] = meta;
+                JsonObject merged = meta.DeepClone().AsObject();
+                if (obj["_meta"] is JsonObject perCall)
+                {
+                    foreach (var pair in perCall)
+                    {
+                        merged[pair.Key] = pair.Value?.DeepClone();
+                    }
+                }
+
+                obj["_meta"] = merged;
                 mergedArgs = obj;
             }
         }
@@ -280,7 +351,7 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
 
             var parts = contentArray
                 .OfType<JsonObject>()
-                .Select(item => item["text"]?.GetValue<string>())
+                .Select(item => item["text"]?.GetValue<string>() ?? item.ToJsonString(SerializerOptions))
                 .Where(value => !string.IsNullOrWhiteSpace(value))
                 .ToArray();
             if (parts.Length > 0)
@@ -293,7 +364,10 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
             ?? response["structured_content"]?.DeepClone();
         JsonNode? responseMeta = response["_meta"]?.DeepClone();
 
-        return new McpToolCallResult(text, response, content, structuredContent, responseMeta);
+        return new McpToolCallResult(text, response, content, structuredContent, responseMeta)
+        {
+            IsError = (response["isError"] ?? response["is_error"])?.GetValue<bool>() ?? false,
+        };
     }
 
     private async Task<JsonObject?> SendAsync(
@@ -312,6 +386,17 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
             try
             {
                 using HttpResponseMessage response = await httpClient.SendAsync(message, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode && response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
+                {
+                    Interlocked.Exchange(ref sessionId, ids.FirstOrDefault());
+                }
+                else if (options.RenewExpiredSession && response.StatusCode == HttpStatusCode.NotFound
+                    && message.Headers.TryGetValues("Mcp-Session-Id", out var sent))
+                {
+                    Interlocked.CompareExchange(ref sessionId, null, sent.FirstOrDefault());
+                    InvalidateToolsCache();
+                }
+
                 var payloadText = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 JsonObject? payload = null;
                 if (!string.IsNullOrWhiteSpace(payloadText))
@@ -345,7 +430,7 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
                     if (IsRetryableStatusCode(response.StatusCode) && attempt <= options.RetryCount)
                     {
                         await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.RetryScheduled, response.StatusCode, $"Retrying HTTP {(int)response.StatusCode}.", cancellationToken).ConfigureAwait(false);
-                        await Task.Delay(options.RetryDelay, cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(RetryDelay(attempt), cancellationToken).ConfigureAwait(false);
                         continue;
                     }
 
@@ -353,9 +438,9 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
                         ServerLabel,
                         method,
                         toolName,
-                        $"MCP server '{ServerLabel}' returned HTTP {(int)response.StatusCode}: {payloadText}",
+                        $"MCP server '{ServerLabel}' returned HTTP {(int)response.StatusCode}.",
                         response.StatusCode);
-                    await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.ServerFailure, response.StatusCode, serverException.Message, cancellationToken).ConfigureAwait(false);
+                    await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.ServerFailure, response.StatusCode, null, cancellationToken).ConfigureAwait(false);
                     throw serverException;
                 }
 
@@ -363,15 +448,15 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
                 {
                     // JSON-RPC error envelopes are mapped to server exceptions with error code context.
                     var code = error["code"]?.GetValue<int?>();
-                    var messageText = error["message"]?.GetValue<string>() ?? "Unknown MCP error.";
+                    string? detail = error["message"]?.GetValue<string>();
                     McpServerException serverException = new(
                         ServerLabel,
                         method,
                         toolName,
-                        $"MCP server '{ServerLabel}' returned JSON-RPC error {code}: {messageText}",
+                        $"MCP server '{ServerLabel}' returned JSON-RPC error {code}: {detail}",
                         response.StatusCode,
                         code);
-                    await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.ServerFailure, response.StatusCode, serverException.Message, cancellationToken).ConfigureAwait(false);
+                    await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.ServerFailure, response.StatusCode, null, cancellationToken).ConfigureAwait(false);
                     throw serverException;
                 }
 
@@ -380,28 +465,26 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
             }
             catch (Exception ex) when (ShouldRetry(ex, attempt, cancellationToken))
             {
-                await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.RetryScheduled, null, ex.Message, cancellationToken).ConfigureAwait(false);
-                await Task.Delay(options.RetryDelay, cancellationToken).ConfigureAwait(false);
+                await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.RetryScheduled, null, "Transient MCP transport failure.", cancellationToken).ConfigureAwait(false);
+                await Task.Delay(RetryDelay(attempt), cancellationToken).ConfigureAwait(false);
             }
-            catch (HttpRequestException ex) when (!cancellationToken.IsCancellationRequested)
+            catch (HttpRequestException) when (!cancellationToken.IsCancellationRequested)
             {
                 McpTransportException transportException = new(
                     ServerLabel,
                     method,
                     toolName,
-                    $"MCP transport failed for server '{ServerLabel}' and method '{method}'.",
-                    ex);
+                    $"MCP transport failed for server '{ServerLabel}' and method '{method}'.");
                 await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.TransportFailure, null, transportException.Message, cancellationToken).ConfigureAwait(false);
                 throw transportException;
             }
-            catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 McpTransportException transportException = new(
                     ServerLabel,
                     method,
                     toolName,
-                    $"MCP request timed out for server '{ServerLabel}' and method '{method}'.",
-                    ex);
+                    $"MCP request timed out for server '{ServerLabel}' and method '{method}'.");
                 await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.TransportFailure, null, transportException.Message, cancellationToken).ConfigureAwait(false);
                 throw transportException;
             }
@@ -421,6 +504,11 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
                 ["params"] = request.Params?.DeepClone(),
             }, options: SerializerOptions),
         };
+
+        if (Volatile.Read(ref sessionId) is string session)
+        {
+            message.Headers.Add("Mcp-Session-Id", session);
+        }
 
         foreach (KeyValuePair<string, string> pair in staticHeaders)
         {
@@ -445,6 +533,12 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
         }
 
         return message;
+    }
+
+    internal TimeSpan RetryDelay(int attempt)
+    {
+        double maximum = Math.Min(options.MaxRetryDelay?.TotalMilliseconds ?? double.MaxValue, uint.MaxValue - 1);
+        return TimeSpan.FromMilliseconds(Math.Min(maximum, Math.ScaleB(options.RetryDelay.TotalMilliseconds, attempt - 1)));
     }
 
     private bool ShouldRetry(Exception exception, int attempt, CancellationToken cancellationToken)
@@ -488,7 +582,7 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
                 new McpClientObservation(ServerLabel, method, toolName, attempt, DateTimeOffset.UtcNow - start, outcome, statusCode, detail),
                 cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             // Observability must not break MCP execution.
         }

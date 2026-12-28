@@ -8,6 +8,12 @@ namespace Incursa.OpenAI.Agents;
 
 public sealed record GuardrailResult
 {
+    internal GuardrailResult Snapshot() => this with
+    {
+        Metadata = Metadata?.ToDictionary(pair => pair.Key, pair => pair.Value is JsonNode node ? node.DeepClone() : pair.Value),
+        ReplacementData = ReplacementData?.DeepClone(),
+    };
+
     /// <summary>Creates a guardrail result with required trigger flag.</summary>
     public GuardrailResult(bool tripwireTriggered)
         : this(tripwireTriggered, null, null, null)
@@ -27,6 +33,7 @@ public sealed record GuardrailResult
     }
 
     /// <summary>Creates a fully specified guardrail result.</summary>
+    [System.Text.Json.Serialization.JsonConstructor]
     public GuardrailResult(
         bool tripwireTriggered,
         string? reason,

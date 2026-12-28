@@ -17,7 +17,28 @@ public static class AgentSessionRecovery
     /// <typeparam name="TContext">Context type.</typeparam>
     /// <returns>An <see cref="AgentRunState{TContext}"/> that represents this session state.</returns>
     public static AgentRunState<TContext> ToRunState<TContext>(this AgentSession session, Agent<TContext> currentAgent)
-        => new(
+    {
+        if (session.PendingApprovals.Count > 0 && session.CurrentAgentName is string owner && owner != currentAgent.Name)
+        {
+            HashSet<Agent<TContext>> visited = [];
+            Queue<Agent<TContext>> targets = new([currentAgent]);
+            while (targets.TryDequeue(out var candidate))
+            {
+                if (visited.Add(candidate))
+                {
+                    foreach (var handoff in candidate.Handoffs)
+                    {
+                        targets.Enqueue(handoff.TargetAgent);
+                    }
+                }
+            }
+
+            currentAgent = visited.SingleOrDefault(agent => agent.Name == owner)
+                ?? throw new InvalidOperationException("The agent owning the pending approval is unavailable.");
+        }
+
+        session = session.Clone();
+        return new(
             session.SessionKey,
             currentAgent,
             session.Conversation,
@@ -30,7 +51,17 @@ public static class AgentSessionRecovery
                 item.Arguments?.DeepClone(),
                 item.Reason,
                 item.ToolType,
-                item.ToolOrigin)).ToArray());
+                item.ToolOrigin) { InvocationStarted = item.InvocationStarted }).ToArray())
+        {
+            Usage = session.Usage,
+            MaxTurns = session.MaxTurns,
+            CheckpointReason = session.CheckpointReason,
+            GuardrailResults = session.GuardrailResults,
+            PendingInput = session.PendingInput,
+            PendingHandoff = session.PendingHandoff,
+            RequiresHandoffInputGuardrails = session.RequiresHandoffInputGuardrails,
+        };
+    }
 
     /// <summary>
     /// Creates a resume request that indicates a previously blocked tool call was approved.

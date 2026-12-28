@@ -14,6 +14,16 @@ internal sealed class OpenAiResponsesResponseMapper
 
     internal AgentTurnResponse<TContext> Map<TContext>(OpenAiResponsesResponse response, OpenAiResponsesTurnPlan<TContext> plan)
     {
+        bool preserveRaw = plan.EffectiveAgent.ModelSettings.TryGetValue("preserve_raw_usage", out object? raw) && raw is true;
+        bool persistent = OpenAiPersistentReasoning.Validate(plan.EffectiveAgent, false);
+        bool checkpoint = persistent && OpenAiPersistentReasoning.IsCheckpoint(response.Raw);
+        bool continuing = persistent && response.Raw["end_turn"]?.GetValue<bool>() == false;
+        if (!checkpoint && (response.Raw["status"]?.GetValue<string>() is "failed" or "incomplete" or "cancelled" or "canceled" or "queued" or "in_progress"
+            || response.Raw["error"] is not null || response.Raw["incomplete_details"] is not null))
+        {
+            throw new OpenAiResponseException(response.Raw["status"]?.ToString() ?? "unfinished output", response.Raw, preserveRaw);
+        }
+
         List<AgentToolCall<TContext>> toolCalls = [];
         List<AgentHandoffRequest<TContext>> handoffs = [];
         List<AgentRunItem> items = [];
@@ -32,7 +42,9 @@ internal sealed class OpenAiResponsesResponseMapper
             }
         }
 
-        if (result is not null)
+        bool hosted = plan.EffectiveAgent.HostedTools.Count > 0;
+        bool hasCaller = (response.Raw["output"] as JsonArray)?.OfType<JsonObject>().Any(item => item["caller"] is not null || item["phase"] is not null || item["approval_required"] is not null) == true;
+        if (result is not null && !persistent && !hosted && !hasCaller)
         {
             foreach (ResponseItem outputItem in result.OutputItems)
             {
@@ -96,8 +108,42 @@ internal sealed class OpenAiResponsesResponseMapper
             }
         }
 
+        if (plan.EffectiveAgent.HostedMcpTools.Count > 0)
+        {
+            for (int i = toolCalls.Count - 1; i >= 0; i--)
+            {
+                var call = toolCalls[i];
+                if (call.ToolType != "mcp")
+                {
+                    continue;
+                }
+
+                var server = plan.EffectiveAgent.HostedMcpTools.SingleOrDefault(item => item.ServerLabel == call.ToolOrigin?.McpServerName)
+                    ?? throw new InvalidOperationException("Unknown hosted MCP server.");
+                if (!call.RequiresApproval)
+                {
+                    // The hosted server has already executed this call.
+                    toolCalls.RemoveAt(i);
+                    items.Add(new AgentRunItem("mcp_call", "assistant", plan.EffectiveAgent.Name)
+                    {
+                        Name = call.ToolName,
+                        ToolCallId = call.CallId,
+                        ToolOrigin = call.ToolOrigin,
+                        Data = (response.Raw["output"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(item => item["id"]?.ToString() == call.CallId)?.DeepClone(),
+                    });
+                    continue;
+                }
+
+                toolCalls[i] = call with
+                {
+                    ToolType = "hosted_mcp",
+                    ToolOrigin = call.ToolOrigin! with { RecipientId = McpRecipient.Id(server.ServerUrl, server.ConnectorId, call.ToolName) },
+                };
+            }
+        }
+
         AgentFinalOutput? finalOutput = null;
-        if (handoffs.Count == 0
+        if (!checkpoint && !continuing && handoffs.Count == 0
             && toolCalls.Count == 0
             && (finalText is not null || structured is not null))
         {
@@ -106,11 +152,19 @@ internal sealed class OpenAiResponsesResponseMapper
                 finalText = structured.ToJsonString(SerializerOptions);
             }
 
-            finalOutput = new AgentFinalOutput(finalText, structured, plan.EffectiveAgent.OutputContract?.ClrType, response.Id);
+            finalOutput = new AgentFinalOutput(finalText, structured, plan.EffectiveAgent.OutputContract?.ClrType, NormalizeId(response.Id));
         }
 
-        return new AgentTurnResponse<TContext>(finalOutput, toolCalls, handoffs, items, response.Id, plan.EffectiveAgent);
+        return new AgentTurnResponse<TContext>(finalOutput, toolCalls, handoffs, items, NormalizeId(response.Id), plan.EffectiveAgent)
+        {
+            CheckpointReason = checkpoint ? OpenAiPersistentReasoning.Expired : null,
+            ContinueTurn = continuing,
+            Usage = AgentUsage.FromResponse(response.Raw["usage"] as JsonObject, preserveRaw),
+        };
     }
+
+    internal static string? NormalizeId(string? id)
+        => string.IsNullOrWhiteSpace(id) || id == "__fake_id__" ? null : id;
 
     internal static AgentRunItem? TryMapStreamingOutputItem(string agentName, JsonObject item)
     {
@@ -176,7 +230,7 @@ internal sealed class OpenAiResponsesResponseMapper
         JsonNode? arguments = ParseJsonNode(argumentsJson is null ? null : JsonValue.Create(argumentsJson));
         if (plan.HandoffMap.TryGetValue(toolName, out AgentHandoff<TContext>? handoff))
         {
-            handoffs.Add(new AgentHandoffRequest<TContext>(handoff.Name, handoff.TargetAgent, arguments, status));
+            handoffs.Add(new AgentHandoffRequest<TContext>(handoff.Name, handoff.TargetAgent, arguments, status) { CallId = callId });
             return;
         }
 
@@ -203,13 +257,44 @@ internal sealed class OpenAiResponsesResponseMapper
 
         switch (type)
         {
+            case "program" or "program_output" or "web_search_call" or "image_generation_call" when plan.EffectiveAgent.HostedTools.Count > 0:
+                string? programId = rawItem["call_id"]?.ToString();
+                if (type is "program" or "program_output")
+                {
+                    if (string.IsNullOrWhiteSpace(programId) || !plan.EffectiveAgent.HostedTools.Any(tool => tool["type"]?.ToString() == "programmatic_tool_calling"))
+                    {
+                        throw new InvalidOperationException("Unexpected program item.");
+                    }
+
+                    if (type == "program")
+                    {
+                        plan.ActivePrograms.Add(programId);
+                    }
+                    else
+                    {
+                        plan.ActivePrograms.Remove(programId);
+                    }
+                }
+
+                items.Add(new AgentRunItem(type, "assistant", plan.EffectiveAgent.Name) { Data = rawItem.DeepClone(), ToolCallId = programId });
+                break;
+            case "reasoning_deadline" or "current_time_reminder" or "clock_call" or "clock_call_output" or "configuration_update" or "compaction":
+                items.Add(new AgentRunItem(type, "assistant", plan.EffectiveAgent.Name) { Data = rawItem.DeepClone() });
+                break;
             case "message":
-                finalText ??= ExtractText(rawItem["content"]);
-                structured ??= ExtractStructured(rawItem["content"]);
+                var messageText = ExtractText(rawItem["content"]);
+                var messageValue = ExtractStructured(rawItem["content"]);
+                if (rawItem["phase"]?.ToString() != "commentary")
+                {
+                    finalText ??= messageText;
+                    structured ??= messageValue;
+                }
+
                 items.Add(new AgentRunItem(AgentItemTypes.MessageOutput, "assistant", plan.EffectiveAgent.Name)
                 {
-                    Text = finalText,
-                    Data = structured,
+                    Text = rawItem["phase"] is null ? finalText : messageText,
+                    Data = rawItem["phase"] is null ? structured : messageValue,
+                    Status = rawItem["phase"]?.ToString(),
                     TimestampUtc = DateTimeOffset.UtcNow,
                 });
                 break;
@@ -224,7 +309,19 @@ internal sealed class OpenAiResponsesResponseMapper
 
             case "function_call" or "tool_call":
                 string functionToolType = rawItem["tool_type"]?.GetValue<string>() ?? "function";
-                MapToolCall(plan, toolCalls, handoffs, rawItem["call_id"]?.GetValue<string>() ?? rawItem["id"]?.GetValue<string>(), rawItem["name"]?.GetValue<string>() ?? string.Empty, rawItem["arguments"]?.GetValue<string>(), rawItem["status"]?.GetValue<string>(), rawItem["approval_required"]?.GetValue<bool>() ?? false, rawItem["approval_reason"]?.GetValue<string>(), functionToolType, CreateToolOrigin(functionToolType, rawItem));
+                var origin = CreateToolOrigin(functionToolType, rawItem);
+                if (rawItem["caller"] is JsonObject caller && caller["type"]?.ToString() != "direct")
+                {
+                    if (caller["type"]?.ToString() != "program" || caller["caller_id"]?.ToString() is not string parent
+                        || !plan.ActivePrograms.Contains(parent) || plan.HandoffMap.ContainsKey(rawItem["name"]?.ToString() ?? ""))
+                    {
+                        throw new InvalidOperationException("The tool caller has no active parent program.");
+                    }
+
+                    origin = origin with { ProgramCallId = parent };
+                }
+
+                MapToolCall(plan, toolCalls, handoffs, rawItem["call_id"]?.GetValue<string>() ?? rawItem["id"]?.GetValue<string>(), rawItem["name"]?.GetValue<string>() ?? string.Empty, rawItem["arguments"]?.GetValue<string>(), rawItem["status"]?.GetValue<string>(), rawItem["approval_required"]?.GetValue<bool>() ?? false, rawItem["approval_reason"]?.GetValue<string>(), functionToolType, origin);
                 break;
 
             case "mcp_approval_request":

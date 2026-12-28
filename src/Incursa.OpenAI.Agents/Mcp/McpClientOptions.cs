@@ -23,4 +23,13 @@ public sealed class McpClientOptions
     /// </summary>
 
     public IMcpClientObserver? Observer { get; init; }
+
+    /// <summary>Maximum number of pages per tool listing, or null for no limit.</summary>
+    public int? MaxListPages { get; init; }
+
+    /// <summary>Optional ceiling on exponential retry delays.</summary>
+    public TimeSpan? MaxRetryDelay { get; init; }
+
+    /// <summary>Clear expired session identifiers for subsequent requests without repeating a tool call.</summary>
+    public bool RenewExpiredSession { get; init; }
 }

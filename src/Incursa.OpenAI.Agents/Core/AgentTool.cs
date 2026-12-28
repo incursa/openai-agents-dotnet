@@ -8,6 +8,15 @@ namespace Incursa.OpenAI.Agents;
 
 public sealed class AgentTool<TContext> : IAgentTool<TContext>
 {
+    /// <summary>Allowed function callers. Omission allows only direct model calls.</summary>
+    public IReadOnlyList<string>? AllowedCallers { get; init; }
+
+    /// <summary>Optional object schema for structured function results.</summary>
+    public JsonObject? OutputSchema { get; init; }
+
+    /// <summary>Propagate invocation failures instead of returning a formatted function error.</summary>
+    public bool PropagateExceptions { get; init; }
+
     /// <summary>Gets or sets tool display name.</summary>
     public required string Name { get; init; }
 

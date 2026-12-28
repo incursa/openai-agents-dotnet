@@ -42,15 +42,24 @@ public sealed partial class AgentRunner
         TContext context,
         string sessionKey,
         string userInput,
+        bool handoff,
         List<AgentConversationItem> conversation,
         List<AgentRunItem> items,
         AgentRunOptions<TContext> options,
+        List<GuardrailResult> checks,
         Func<AgentStreamEvent, ValueTask>? emitAsync,
         CancellationToken cancellationToken)
     {
-        foreach (IInputGuardrail<TContext> guardrail in GetInputGuardrails(agent, options))
+        foreach (IInputGuardrail<TContext> guardrail in handoff ? agent.InputGuardrails : GetInputGuardrails(agent, options))
         {
-            GuardrailResult result = await guardrail.EvaluateAsync(new GuardrailContext<TContext>(agent, context, sessionKey, userInput, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+            GuardrailResult result = await guardrail.EvaluateAsync(new GuardrailContext<TContext>(agent, context, sessionKey, userInput, conversation.AsReadOnly())
+            {
+                Input = handoff || conversation.Count != 1 || conversation[0].ItemType != AgentItemTypes.UserInput
+                    || options.InputGuardrailInputFormat == InputGuardrailInputFormat.InputItems
+                    || (options.InputGuardrailInputFormat is null && emitAsync is not null)
+                    ? conversation.AsReadOnly() : userInput,
+            }, cancellationToken).ConfigureAwait(false);
+            checks.Add(result.Snapshot());
             if (result.TripwireTriggered)
             {
                 var message = result.Reason ?? "Input guardrail triggered.";
@@ -70,17 +79,29 @@ public sealed partial class AgentRunner
         List<AgentConversationItem> conversation,
         List<AgentRunItem> items,
         AgentRunOptions<TContext> options,
+        List<GuardrailResult> checks,
         Func<AgentStreamEvent, ValueTask>? emitAsync,
         CancellationToken cancellationToken)
     {
+        int firstCheck = checks.Count;
         foreach (IOutputGuardrail<TContext> guardrail in GetOutputGuardrails(agent, options))
         {
             GuardrailResult result = await guardrail.EvaluateAsync(new OutputGuardrailContext<TContext>(agent, context, sessionKey, output, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+            checks.Add(result.Snapshot());
             if (result.TripwireTriggered)
             {
-                var message = result.Reason ?? "Output guardrail triggered.";
-                await AppendItemAsync(new AgentRunItem(AgentItemTypes.GuardrailTripwire, "system", agent.Name) { Text = message, TimestampUtc = DateTimeOffset.UtcNow }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
-                return message;
+                // A guardrail may have included the rejected output in its diagnostics.
+                for (int i = firstCheck; i < checks.Count; i++)
+                {
+                    checks[i] = new GuardrailResult(checks[i].TripwireTriggered);
+                }
+
+                await AppendItemAsync(new AgentRunItem(AgentItemTypes.GuardrailTripwire, "system", agent.Name)
+                {
+                    Text = "Output guardrail triggered.",
+                    TimestampUtc = DateTimeOffset.UtcNow,
+                }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                return result.Reason ?? "Output guardrail triggered.";
             }
         }
 
@@ -102,7 +123,7 @@ public sealed partial class AgentRunner
             ?? throw new InvalidOperationException($"Handoff '{request.HandoffName}' was requested but not found on agent '{currentAgent.Name}'.");
 
         await AppendItemAsync(
-            new AgentRunItem(AgentItemTypes.HandoffRequested, "assistant", currentAgent.Name, handoff.Name, request.Reason, null, request.Arguments, null, DateTimeOffset.UtcNow),
+            new AgentRunItem(AgentItemTypes.HandoffRequested, "assistant", currentAgent.Name, handoff.Name, request.Reason, request.CallId, request.Arguments, null, DateTimeOffset.UtcNow),
             conversation,
             items,
             emitAsync,
@@ -110,18 +131,33 @@ public sealed partial class AgentRunner
 
         if (handoff.OnHandoffAsync is not null)
         {
-            await handoff.OnHandoffAsync(new AgentHandoffInvocation<TContext>(currentAgent, handoff.TargetAgent, context, sessionKey, request.Arguments, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await handoff.OnHandoffAsync(new AgentHandoffInvocation<TContext>(currentAgent, handoff.TargetAgent, context, sessionKey, request.Arguments, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && handoff.FailureErrorFormatter is not null)
+            {
+                await AppendItemAsync(new AgentRunItem(AgentItemTypes.ToolOutput, "tool", currentAgent.Name)
+                {
+                    Text = handoff.FailureErrorFormatter(ex),
+                    Name = handoff.Name,
+                    ToolCallId = request.CallId,
+                }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                return currentAgent;
+            }
         }
 
         if (handoff.HistoryTransformerAsync is not null)
         {
             IReadOnlyList<AgentConversationItem> transformed = await handoff.HistoryTransformerAsync(new AgentHandoffHistoryContext<TContext>(currentAgent, handoff.TargetAgent, context, sessionKey, request.Arguments, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+            // The matching handoff output is appended below.
+            var retained = AgentSession.PruneOrphans(transformed, request.CallId);
             conversation.Clear();
-            conversation.AddRange(transformed);
+            conversation.AddRange(retained);
         }
 
         await AppendItemAsync(
-            new AgentRunItem(AgentItemTypes.HandoffOccurred, "system", handoff.TargetAgent.Name, handoff.Name, request.Reason, null, request.Arguments, null, DateTimeOffset.UtcNow),
+            new AgentRunItem(AgentItemTypes.HandoffOccurred, "system", handoff.TargetAgent.Name, handoff.Name, request.Reason, request.CallId, request.Arguments, null, DateTimeOffset.UtcNow),
             conversation,
             items,
             emitAsync,
@@ -144,220 +180,231 @@ public sealed partial class AgentRunner
         return handoff.TargetAgent;
     }
 
-    private async Task<AgentRunResult<TContext>?> ProcessToolCallsAsync<TContext>(
-        TContext context,
+    private async Task<string?> ProcessToolCallsAsync<TContext>(
         Agent<TContext> agent,
-        string sessionKey,
+        TContext context,
+        AgentSession session,
         List<AgentConversationItem> conversation,
         List<AgentRunItem> items,
-        IReadOnlyList<AgentToolCall<TContext>> toolCalls,
+        List<GuardrailResult> checks,
+        List<AgentPendingApproval<TContext>> pending,
+        IReadOnlyList<AgentToolCall<TContext>> calls,
+        IReadOnlyList<AgentApprovalResponse>? decisions,
         AgentRunOptions<TContext> options,
-        int turns,
-        string? responseId,
+        Func<Task> checkpoint,
         Func<AgentStreamEvent, ValueTask>? emitAsync,
         CancellationToken cancellationToken)
     {
-        foreach (AgentToolCall<TContext> toolCall in toolCalls)
+        string sessionKey = session.SessionKey;
+        var responses = decisions?.ToDictionary(item => item.ToolCallId, StringComparer.Ordinal);
+        bool resuming = responses is not null;
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        foreach (var call in calls)
         {
-            IAgentTool<TContext> tool = await FindToolAsync(agent, context, sessionKey, conversation, toolCall.ToolName, cancellationToken).ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"Tool '{toolCall.ToolName}' was requested but not found on agent '{agent.Name}'.");
-            ToolOrigin toolOrigin = ResolveToolOrigin(tool, toolCall.ToolOrigin);
-
-            await AppendItemAsync(
-                new AgentRunItem(AgentItemTypes.ToolCall, "assistant", agent.Name) { Name = toolCall.ToolName, ToolCallId = toolCall.CallId, Data = toolCall.Arguments, ToolOrigin = toolOrigin, TimestampUtc = DateTimeOffset.UtcNow },
-                conversation,
-                items,
-                emitAsync,
-                cancellationToken).ConfigureAwait(false);
-
-            AgentPendingApproval<TContext> pendingApproval = new(agent, toolCall.ToolName, toolCall.CallId, toolCall.Arguments, toolCall.ApprovalReason, GetToolTypeFromOrigin(toolOrigin), toolOrigin);
-            ApprovalDecision approvalDecision = tool.RequiresApproval || toolCall.RequiresApproval
-                ? await approvalService.EvaluateAsync(new AgentApprovalContext<TContext>(agent, context, sessionKey, pendingApproval, tool, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false)
-                : ApprovalDecision.Allow();
-
-            if (approvalDecision.RequiresApproval)
+            if (string.IsNullOrWhiteSpace(call.CallId) || !ids.Add(call.CallId))
             {
-                await AppendItemAsync(
-                    new AgentRunItem(AgentItemTypes.ApprovalRequired, "system", agent.Name, toolCall.ToolName, approvalDecision.Reason ?? toolCall.ApprovalReason, toolCall.CallId, toolCall.Arguments, null, DateTimeOffset.UtcNow, toolOrigin),
-                    conversation,
-                    items,
-                    emitAsync,
-                    cancellationToken).ConfigureAwait(false);
-
-                return BuildResult(
-                    AgentRunStatus.ApprovalRequired,
-                    sessionKey,
-                    agent,
-                    items,
-                    conversation,
-                    turns,
-                    responseId,
-                    approvalRequest: new AgentApprovalRequest(agent.Name, toolCall.ToolName, toolCall.CallId, approvalDecision.Reason ?? toolCall.ApprovalReason, toolCall.Arguments, toolOrigin),
-                    state: new AgentRunState<TContext>(
-                        sessionKey,
-                        agent,
-                        conversation.AsReadOnly(),
-                        turns,
-                        responseId,
-                        [pendingApproval]));
-            }
-
-            var inputGuardrail = await RunToolInputGuardrailsAsync(agent, context, sessionKey, toolCall, tool, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
-            if (inputGuardrail is not null)
-            {
-                return BuildResult(AgentRunStatus.GuardrailTriggered, sessionKey, agent, items, conversation, turns, responseId, guardrailMessage: inputGuardrail);
-            }
-
-            AgentToolInvocation<TContext> invocation = new(agent, context, sessionKey, toolCall.CallId, toolCall.ToolName, toolCall.Arguments, conversation.AsReadOnly());
-            AgentToolResult result = await tool.ExecuteAsync(invocation, cancellationToken).ConfigureAwait(false);
-
-            var outputGuardrail = await RunToolOutputGuardrailsAsync(agent, context, sessionKey, toolCall, tool, result, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
-            if (outputGuardrail is not null)
-            {
-                return BuildResult(AgentRunStatus.GuardrailTriggered, sessionKey, agent, items, conversation, turns, responseId, guardrailMessage: outputGuardrail);
-            }
-
-            await AppendItemAsync(
-                new AgentRunItem(AgentItemTypes.ToolOutput, "tool", agent.Name, toolCall.ToolName, result.Text, toolCall.CallId, result.StructuredValue, null, DateTimeOffset.UtcNow, toolOrigin),
-                conversation,
-                items,
-                emitAsync,
-                cancellationToken).ConfigureAwait(false);
-
-            if (result.Items is not null)
-            {
-                foreach (AgentRunItem item in result.Items)
-                {
-                    AgentRunItem normalizedItem = item.ToolOrigin is null
-                        ? item with { ToolOrigin = toolOrigin }
-                        : item;
-                    await AppendItemAsync(normalizedItem, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
-                }
+                throw new InvalidOperationException("Tool call identifiers must be unique within a turn.");
             }
         }
 
-        return null;
-    }
-
-    private async Task<AgentRunResult<TContext>?> ResumePendingApprovalsAsync<TContext>(
-        AgentRunRequest<TContext> request,
-        Agent<TContext> currentAgent,
-        string sessionKey,
-        List<AgentConversationItem> conversation,
-        List<AgentRunItem> items,
-        List<AgentPendingApproval<TContext>> pendingApprovals,
-        Func<AgentStreamEvent, ValueTask>? emitAsync,
-        CancellationToken cancellationToken)
-    {
-        if (request.ApprovalResponses is null || request.ApprovalResponses.Count == 0)
+        foreach (var call in calls)
         {
-            AgentPendingApproval<TContext> pending = pendingApprovals[0];
-            return BuildResult(
-                AgentRunStatus.ApprovalRequired,
-                sessionKey,
-                currentAgent,
-                items,
-                conversation,
-                request.ResumeState?.TurnsExecuted ?? 0,
-                request.ResumeState?.LastResponseId,
-                approvalRequest: new AgentApprovalRequest(currentAgent.Name, pending.ToolName, pending.ToolCallId, pending.Reason, pending.Arguments, pending.ToolOrigin),
-                state: new AgentRunState<TContext>(
-                    sessionKey,
-                    currentAgent,
-                    conversation.AsReadOnly(),
-                    request.ResumeState?.TurnsExecuted ?? 0,
-                    request.ResumeState?.LastResponseId,
-                    pendingApprovals.ToList()));
-        }
-
-        Dictionary<string, AgentApprovalResponse> responseMap = request.ApprovalResponses.ToDictionary(item => item.ToolCallId, StringComparer.Ordinal);
-        foreach (AgentPendingApproval<TContext> pending in pendingApprovals)
-        {
-            if (!responseMap.TryGetValue(pending.ToolCallId, out AgentApprovalResponse? response))
+            cancellationToken.ThrowIfCancellationRequested();
+            AgentApprovalResponse? response = null;
+            if (responses is not null && !responses.TryGetValue(call.CallId, out response))
             {
-                return BuildResult(
-                    AgentRunStatus.ApprovalRequired,
-                    sessionKey,
-                    currentAgent,
-                    items,
-                    conversation,
-                    request.ResumeState?.TurnsExecuted ?? 0,
-                    request.ResumeState?.LastResponseId,
-                    approvalRequest: new AgentApprovalRequest(currentAgent.Name, pending.ToolName, pending.ToolCallId, pending.Reason, pending.Arguments, pending.ToolOrigin),
-                    state: new AgentRunState<TContext>(
-                        sessionKey,
-                        currentAgent,
-                        conversation.AsReadOnly(),
-                        request.ResumeState?.TurnsExecuted ?? 0,
-                        request.ResumeState?.LastResponseId,
-                        pendingApprovals.ToList()));
-            }
-
-            if (!response.Approved)
-            {
-                var rejection = FormatToolError(
-                    request.Options ?? new AgentRunOptions<TContext>(),
-                    new AgentToolErrorContext("approval_rejected", pending.ToolType, pending.ToolName, pending.ToolCallId, response.Reason ?? "Tool call rejected during approval.", pending.ToolOrigin));
-                await AppendItemAsync(
-                    new AgentRunItem(AgentItemTypes.ApprovalRejected, "system", currentAgent.Name, pending.ToolName, rejection, pending.ToolCallId, pending.Arguments, null, DateTimeOffset.UtcNow, pending.ToolOrigin),
-                    conversation,
-                    items,
-                    emitAsync,
-                    cancellationToken).ConfigureAwait(false);
-                await ObserveAsync(new AgentRuntimeObservation(AgentRuntimeEventNames.ApprovalRejected, sessionKey, currentAgent.Name)
-                {
-                    TurnNumber = request.ResumeState?.TurnsExecuted ?? 0,
-                    ToolName = pending.ToolName,
-                    ToolCallId = pending.ToolCallId,
-                    Detail = response.Reason ?? rejection,
-                },
-                    cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
-            await ObserveAsync(new AgentRuntimeObservation(AgentRuntimeEventNames.ApprovalResumed, sessionKey, currentAgent.Name)
+            var original = resuming ? pending.Single(item => item.ToolCallId == call.CallId) : null;
+            if (original is not null && original.Agent.Name != agent.Name)
             {
-                TurnNumber = request.ResumeState?.TurnsExecuted ?? 0,
-                ToolName = pending.ToolName,
-                ToolCallId = pending.ToolCallId,
-                Detail = response.Reason,
-            },
-                cancellationToken).ConfigureAwait(false);
-
-            IAgentTool<TContext> tool = await FindToolAsync(currentAgent, request.Context, sessionKey, conversation, pending.ToolName, cancellationToken).ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"Approved tool '{pending.ToolName}' no longer exists on agent '{currentAgent.Name}'.");
-
-            AgentToolCall<TContext> call = new(pending.ToolCallId, pending.ToolName, pending.Arguments) { ToolType = pending.ToolType, ToolOrigin = pending.ToolOrigin };
-            var inputGuardrail = await RunToolInputGuardrailsAsync(currentAgent, request.Context, sessionKey, call, tool, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
-            if (inputGuardrail is not null)
-            {
-                return BuildResult(AgentRunStatus.GuardrailTriggered, sessionKey, currentAgent, items, conversation, request.ResumeState?.TurnsExecuted ?? 0, request.ResumeState?.LastResponseId, guardrailMessage: inputGuardrail);
+                throw new InvalidOperationException("The approval belongs to another agent.");
             }
 
-            AgentToolInvocation<TContext> invocation = new(currentAgent, request.Context, sessionKey, pending.ToolCallId, pending.ToolName, pending.Arguments, conversation.AsReadOnly());
-            AgentToolResult result = await tool.ExecuteAsync(invocation, cancellationToken).ConfigureAwait(false);
-            var outputGuardrail = await RunToolOutputGuardrailsAsync(currentAgent, request.Context, sessionKey, call, tool, result, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
-            if (outputGuardrail is not null)
+            if (call.ToolType == "hosted_mcp")
             {
-                return BuildResult(AgentRunStatus.GuardrailTriggered, sessionKey, currentAgent, items, conversation, request.ResumeState?.TurnsExecuted ?? 0, request.ResumeState?.LastResponseId, guardrailMessage: outputGuardrail);
-            }
-
-            await AppendItemAsync(
-                new AgentRunItem(AgentItemTypes.ToolOutput, "tool", currentAgent.Name, pending.ToolName, result.Text, pending.ToolCallId, result.StructuredValue, null, DateTimeOffset.UtcNow, pending.ToolOrigin),
-                conversation,
-                items,
-                emitAsync,
-                cancellationToken).ConfigureAwait(false);
-
-            if (result.Items is not null)
-            {
-                foreach (AgentRunItem item in result.Items)
+                if (!resuming)
                 {
-                    AgentRunItem normalizedItem = item.ToolOrigin is null
-                        ? item with { ToolOrigin = pending.ToolOrigin }
-                        : item;
-                    await AppendItemAsync(normalizedItem, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                    await AppendItemAsync(new AgentRunItem("mcp_approval_request", "assistant", agent.Name)
+                    {
+                        Name = call.ToolName,
+                        ToolCallId = call.CallId,
+                        ToolOrigin = call.ToolOrigin,
+                        Data = call.Arguments,
+                    }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                    pending.Add(new(agent, call.ToolName, call.CallId, call.Arguments?.DeepClone(), call.ApprovalReason, call.ToolType, call.ToolOrigin));
                 }
+                else
+                {
+                    if (call.ToolOrigin?.McpServerName is not string label
+                        || agent.HostedMcpTools.SingleOrDefault(server => server.ServerLabel == label) is not { } server
+                        || call.ToolOrigin.RecipientId != McpRecipient.Id(server.ServerUrl, server.ConnectorId, call.ToolName))
+                    {
+                        throw new InvalidOperationException("Hosted MCP approval recipient has changed.");
+                    }
+
+                    await AppendItemAsync(new AgentRunItem("mcp_approval_response", "system", agent.Name)
+                    {
+                        ToolCallId = call.CallId,
+                        Data = System.Text.Json.Nodes.JsonValue.Create(response!.Approved),
+                        Text = response.Reason,
+                        ToolOrigin = call.ToolOrigin,
+                    }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                    pending.Remove(original!);
+                    await checkpoint().ConfigureAwait(false);
+                }
+
+                continue;
+            }
+
+            if (response is { Approved: false })
+            {
+                string rejection = FormatToolError(options, new AgentToolErrorContext("approval_rejected", call.ToolType, call.ToolName, call.CallId,
+                    response.Reason ?? "Tool call rejected during approval.", call.ToolOrigin));
+                await AppendItemAsync(new AgentRunItem(AgentItemTypes.ApprovalRejected, "system", agent.Name, call.ToolName, rejection, call.CallId, null, null, DateTimeOffset.UtcNow, call.ToolOrigin),
+                    conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                pending.Remove(original!);
+                await checkpoint().ConfigureAwait(false);
+                await ObserveAsync(new AgentRuntimeObservation(AgentRuntimeEventNames.ApprovalRejected, sessionKey, agent.Name)
+                {
+                    TurnNumber = session.TurnsExecuted,
+                    ToolName = call.ToolName,
+                    ToolCallId = call.CallId,
+                    Detail = rejection,
+                }, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var tool = await FindToolAsync(agent, context, sessionKey, conversation, call.ToolName, cancellationToken).ConfigureAwait(false);
+            if (tool is null)
+            {
+                if (resuming && call.ToolOrigin?.Type == ToolOriginType.Function && session.LastResponseId is not null)
+                {
+                    string missing = FormatToolError(options, new AgentToolErrorContext("tool_not_found", call.ToolType, call.ToolName, call.CallId,
+                        "Tool not found.", call.ToolOrigin));
+                    await AppendItemAsync(new AgentRunItem(AgentItemTypes.ToolOutput, "tool", agent.Name, call.ToolName, missing, call.CallId, null, null, DateTimeOffset.UtcNow, call.ToolOrigin),
+                        conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                    pending.Remove(original!);
+                    await checkpoint().ConfigureAwait(false);
+                    continue;
+                }
+
+                throw new InvalidOperationException($"Tool '{call.ToolName}' was requested but not found on agent '{agent.Name}'.");
+            }
+
+            if (tool.InputSchema is { } inputSchema && !AgentSchema.Matches(call.Arguments ?? new System.Text.Json.Nodes.JsonObject(), inputSchema))
+            {
+                throw new InvalidOperationException("Tool arguments do not match the input schema.");
+            }
+
+            string? parent = call.ToolOrigin?.ProgramCallId;
+            var configured = tool as AgentTool<TContext>;
+            if (!(configured?.AllowedCallers ?? ["direct"]).Contains(parent is null ? "direct" : "programmatic")
+                || (parent is not null && (!agent.HostedTools.Any(item => item["type"]?.ToString() == "programmatic_tool_calling")
+                    || conversation.LastOrDefault(item => item.ToolCallId == parent)?.ItemType != "program")))
+            {
+                throw new InvalidOperationException("The caller is not allowed to invoke this tool.");
+            }
+
+            ToolOrigin origin = ResolveToolOrigin(tool, resuming ? null : call.ToolOrigin) with { ProgramCallId = parent };
+            if (resuming)
+            {
+                if (origin != original!.ToolOrigin)
+                {
+                    throw new InvalidOperationException("Approved tool recipient has changed.");
+                }
+
+                if (original.InvocationStarted)
+                {
+                    throw new InvalidOperationException("This invocation already started without a committed output.");
+                }
+
+                // Claim the invocation under the session version before callbacks can have side effects.
+                int index = pending.IndexOf(original);
+                original = original with { InvocationStarted = true };
+                pending[index] = original;
+                await checkpoint().ConfigureAwait(false);
+                await ObserveAsync(new AgentRuntimeObservation(AgentRuntimeEventNames.ApprovalResumed, sessionKey, agent.Name)
+                {
+                    TurnNumber = session.TurnsExecuted,
+                    ToolName = call.ToolName,
+                    ToolCallId = call.CallId,
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await AppendItemAsync(new AgentRunItem(AgentItemTypes.ToolCall, "assistant", agent.Name)
+                {
+                    Name = call.ToolName,
+                    ToolCallId = call.CallId,
+                    Data = call.Arguments?.DeepClone(),
+                    ToolOrigin = origin,
+                }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+
+                if (tool.RequiresApproval || call.RequiresApproval)
+                {
+                    AgentPendingApproval<TContext> approval = new(agent, call.ToolName, call.CallId, call.Arguments?.DeepClone(), call.ApprovalReason, GetToolTypeFromOrigin(origin), origin);
+                    ApprovalDecision decision = await approvalService.EvaluateAsync(new AgentApprovalContext<TContext>(agent, context, sessionKey, approval, tool, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+                    if (decision.RequiresApproval)
+                    {
+                        string? reason = decision.Reason ?? call.ApprovalReason;
+                        pending.Add(approval with { Arguments = call.Arguments?.DeepClone(), Reason = reason });
+                        await AppendItemAsync(new AgentRunItem(AgentItemTypes.ApprovalRequired, "system", agent.Name, call.ToolName, reason, call.CallId, call.Arguments?.DeepClone(), null, DateTimeOffset.UtcNow, origin),
+                            conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+            }
+
+            var blocked = await RunToolInputGuardrailsAsync(agent, context, sessionKey, call, tool, conversation, items, checks, emitAsync, cancellationToken).ConfigureAwait(false);
+            if (blocked is not null)
+            {
+                return blocked;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            AgentToolInvocation<TContext> invocation = new(agent, context, sessionKey, call.CallId, call.ToolName, call.Arguments?.DeepClone(), conversation.AsReadOnly());
+            AgentToolResult result;
+            try
+            {
+                result = await tool.ExecuteAsync(invocation, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException)
+                && (parent is null || configured?.OutputSchema is null)
+                && origin.Type == ToolOriginType.Function && tool is AgentTool<TContext> { PropagateExceptions: false })
+            {
+                result = AgentToolResult.FromText(FormatToolError(options, new AgentToolErrorContext(
+                    "tool_exception", "function", call.ToolName, call.CallId, "An error occurred while running the tool.", origin) { Error = ex }));
+            }
+
+            if (configured?.OutputSchema is { } schema)
+            {
+                if (!AgentSchema.Matches(result.StructuredValue, schema))
+                {
+                    throw new InvalidOperationException("Tool result does not match its output schema.");
+                }
+
+                result = result with { Text = null };
+            }
+
+            blocked = await RunToolOutputGuardrailsAsync(agent, context, sessionKey, call, tool, result, conversation, items, checks, emitAsync, cancellationToken).ConfigureAwait(false);
+            if (blocked is not null)
+            {
+                return blocked;
+            }
+
+            await AppendItemAsync(new AgentRunItem(AgentItemTypes.ToolOutput, "tool", agent.Name, call.ToolName, result.Text, call.CallId, result.StructuredValue, null, DateTimeOffset.UtcNow, origin),
+                conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+            foreach (AgentRunItem item in result.Items ?? [])
+            {
+                await AppendItemAsync(item with { ToolOrigin = item.ToolOrigin ?? origin }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (original is not null)
+            {
+                pending.Remove(original);
+                await checkpoint().ConfigureAwait(false);
             }
         }
 
@@ -372,6 +419,7 @@ public sealed partial class AgentRunner
         IAgentTool<TContext> tool,
         List<AgentConversationItem> conversation,
         List<AgentRunItem> items,
+        List<GuardrailResult> checks,
         Func<AgentStreamEvent, ValueTask>? emitAsync,
         CancellationToken cancellationToken)
     {
@@ -379,6 +427,7 @@ public sealed partial class AgentRunner
         foreach (IToolInputGuardrail<TContext> guardrail in tool.InputGuardrails)
         {
             GuardrailResult result = await guardrail.EvaluateAsync(new ToolInputGuardrailContext<TContext>(agent, context, sessionKey, toolCall.ToolName, toolCall.CallId, toolCall.Arguments, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+            checks.Add(result.Snapshot());
             if (result.TripwireTriggered)
             {
                 var message = result.Reason ?? "Tool input guardrail triggered.";
@@ -399,6 +448,7 @@ public sealed partial class AgentRunner
         AgentToolResult result,
         List<AgentConversationItem> conversation,
         List<AgentRunItem> items,
+        List<GuardrailResult> checks,
         Func<AgentStreamEvent, ValueTask>? emitAsync,
         CancellationToken cancellationToken)
     {
@@ -406,6 +456,7 @@ public sealed partial class AgentRunner
         foreach (IToolOutputGuardrail<TContext> guardrail in tool.OutputGuardrails)
         {
             GuardrailResult output = await guardrail.EvaluateAsync(new ToolOutputGuardrailContext<TContext>(agent, context, sessionKey, toolCall.ToolName, toolCall.CallId, toolCall.Arguments, result, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
+            checks.Add(output.Snapshot());
             if (output.TripwireTriggered)
             {
                 var message = output.Reason ?? "Tool output guardrail triggered.";
@@ -418,7 +469,16 @@ public sealed partial class AgentRunner
     }
 
     private static string FormatToolError<TContext>(AgentRunOptions<TContext> options, AgentToolErrorContext context)
-        => options.ToolErrorFormatter?.Invoke(context) ?? context.DefaultMessage;
+    {
+        try
+        {
+            return options.ToolErrorFormatter?.Invoke(context) ?? context.DefaultMessage;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return context.DefaultMessage;
+        }
+    }
 
     private static IReadOnlyList<IInputGuardrail<TContext>> GetInputGuardrails<TContext>(Agent<TContext> agent, AgentRunOptions<TContext> options)
     {
@@ -489,7 +549,8 @@ public sealed partial class AgentRunner
         string toolName,
         CancellationToken cancellationToken)
     {
-        foreach (IAgentTool<TContext> tool in agent.Tools)
+        IAgentTool<TContext>? found = null;
+        foreach (IAgentTool<TContext> tool in agent.Tools.ToArray())
         {
             if (!string.Equals(tool.Name, toolName, StringComparison.Ordinal))
             {
@@ -499,10 +560,15 @@ public sealed partial class AgentRunner
             var isEnabled = await tool.IsEnabledAsync(new AgentToolAvailabilityContext<TContext>(agent, context, sessionKey, conversation.AsReadOnly()), cancellationToken).ConfigureAwait(false);
             if (isEnabled)
             {
-                return tool;
+                if (found is not null)
+                {
+                    throw new InvalidOperationException("Multiple enabled tools have the same name.");
+                }
+
+                found = tool;
             }
         }
 
-        return null;
+        return found;
     }
 }
