@@ -1,1 +1,7 @@
 #nullable enable
+Incursa.OpenAI.Agents.Extensions.OpenAiResponsesOptions.McpMaxListPages.get -> int?
+Incursa.OpenAI.Agents.Extensions.OpenAiResponsesOptions.McpMaxListPages.set -> void
+Incursa.OpenAI.Agents.Extensions.OpenAiResponsesOptions.McpMaxRetryDelay.get -> System.TimeSpan?
+Incursa.OpenAI.Agents.Extensions.OpenAiResponsesOptions.McpMaxRetryDelay.set -> void
+Incursa.OpenAI.Agents.Extensions.OpenAiResponsesOptions.McpRenewExpiredSession.get -> bool
+Incursa.OpenAI.Agents.Extensions.OpenAiResponsesOptions.McpRenewExpiredSession.set -> void

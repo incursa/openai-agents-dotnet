@@ -16,6 +16,8 @@ internal sealed record OpenAiResponsesTurnPlan<TContext>
         HandoffMap = handoffMap;
     }
 
+    internal HashSet<string> ActivePrograms { get; init; } = new(StringComparer.Ordinal);
+
     internal CreateResponseOptions Options { get; init; }
 
     internal Agent<TContext> EffectiveAgent { get; init; }

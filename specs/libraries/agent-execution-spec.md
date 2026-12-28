@@ -23,3 +23,13 @@ This specification covers runtime execution behavior in `Incursa.OpenAI.Agents`:
 - `LIB-EXEC-OBS-001`: Runtime execution emits lifecycle observations for run start, turn start, turn completion, and successful completion events.
 - `LIB-EXEC-SESSION-001`: Session stores preserve conversation state, response IDs, and versioning semantics across loads and saves.
 - `LIB-EXEC-SESSION-002`: File-backed session persistence uses atomic replacement semantics and can clean up expired sessions.
+
+## Execution and recovery
+
+The [runner](../../src/Incursa.OpenAI.Agents/Core/AgentRunner.cs) checks new input before model execution. The [input queue](../../src/Incursa.OpenAI.Agents/Core/AgentRunInputQueue.cs) accepts follow-ups between turns and can interrupt a replay-safe model request. A queue belongs to one active run at a time.
+
+The [shared queue](../../src/Incursa.OpenAI.Agents/Core/RemoteAgentRunInputQueue.cs) uses a run-scoped store with atomic conditional writes. Retrying a message identifier with the same content and operation is idempotent while outstanding and for the last 256 settled identifiers. Up to 64 outstanding messages may contain a combined 64 KiB of UTF-8 text. After a worker stops, inspect the queue and reconcile every in-flight message against the saved session before releasing ownership. Unread messages stay in the queue across approval pauses.
+
+[Approval processing](../../src/Incursa.OpenAI.Agents/Core/AgentRunner.Helpers.cs) binds decisions to the call identifier, arguments and recipient. A partial decision leaves unresolved calls pending. A [pending approval](../../src/Incursa.OpenAI.Agents/Core/AgentSessionPendingApproval.cs) marked as started without a committed result blocks another invocation. Check the external outcome before deciding how to recover. The runner saves completed decisions before continuing a deferred handoff. When enabled, destination guardrails inspect the filtered input sent to the next model. Output guardrails require local Responses history. Blocked output and the associated guardrail metadata are removed from replay. A configured message can replace the blocked output.
+
+[Session snapshots](../../src/Incursa.OpenAI.Agents/Core/AgentSession.cs) isolate mutable payloads and defer trimming while work is pending. A trimmed window discards orphaned outputs and invalidates the previous response identifier. [Responses compaction](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesCompaction.cs) uses an authenticated HTTP client and replaces the retained snapshot subject to the session version and rollback budget. Automatic compaction runs after successful persistence with full history and no custom model input filter.

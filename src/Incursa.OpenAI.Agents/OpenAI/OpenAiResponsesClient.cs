@@ -17,6 +17,7 @@ namespace Incursa.OpenAI.Agents;
 public sealed class OpenAiResponsesClient : IOpenAiResponsesClient
 {
     private readonly ResponsesClient responsesClient;
+    private readonly ResponsesClient singleAttemptClient;
 
     /// <summary>Creates a client that uses the default responses path.</summary>
     public OpenAiResponsesClient(HttpClient httpClient)
@@ -28,11 +29,13 @@ public sealed class OpenAiResponsesClient : IOpenAiResponsesClient
     public OpenAiResponsesClient(HttpClient httpClient, string responsesPath)
         : this(CreateSdkClient(httpClient, responsesPath))
     {
+        singleAttemptClient = CreateSdkClient(httpClient, responsesPath, disableRetries: true);
     }
 
     internal OpenAiResponsesClient(ResponsesClient responsesClient)
     {
         this.responsesClient = responsesClient;
+        singleAttemptClient = responsesClient;
     }
 
     /// <summary>Creates a non-streamed response.</summary>
@@ -46,8 +49,12 @@ public sealed class OpenAiResponsesClient : IOpenAiResponsesClient
 
         try
         {
-            ClientResult<ResponseResult> result = await responsesClient.CreateResponseAsync(options, cancellationToken).ConfigureAwait(false);
-            return new OpenAiResponsesResponse(result.Value);
+            ClientResult<ResponseResult> result = await SelectClient(request).CreateResponseAsync(options, cancellationToken).ConfigureAwait(false);
+            // Keep omitted token fields distinct from explicit zeroes in the SDK model.
+            return new OpenAiResponsesResponse(result.Value)
+            {
+                Raw = JsonNode.Parse(result.GetRawResponse().Content.ToString())!.AsObject(),
+            };
         }
         catch (ClientResultException ex)
         {
@@ -67,7 +74,7 @@ public sealed class OpenAiResponsesClient : IOpenAiResponsesClient
         AsyncCollectionResult<StreamingResponseUpdate> updates;
         try
         {
-            updates = responsesClient.CreateResponseStreamingAsync(options, cancellationToken);
+            updates = SelectClient(request).CreateResponseStreamingAsync(options, cancellationToken);
         }
         catch (ClientResultException ex)
         {
@@ -80,7 +87,10 @@ public sealed class OpenAiResponsesClient : IOpenAiResponsesClient
         }
     }
 
-    private static ResponsesClient CreateSdkClient(HttpClient httpClient, string responsesPath)
+    private ResponsesClient SelectClient(OpenAiResponsesRequest request)
+        => request.SingleAttempt ? singleAttemptClient : responsesClient;
+
+    private static ResponsesClient CreateSdkClient(HttpClient httpClient, string responsesPath, bool disableRetries = false)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
 
@@ -89,6 +99,11 @@ public sealed class OpenAiResponsesClient : IOpenAiResponsesClient
             Endpoint = ResolveEndpoint(httpClient.BaseAddress, responsesPath),
             Transport = new HttpClientPipelineTransport(httpClient),
         };
+
+        if (disableRetries)
+        {
+            options.RetryPolicy = new ClientRetryPolicy(0);
+        }
 
         AuthenticationHeaderValue? authorization = httpClient.DefaultRequestHeaders.Authorization;
         if (authorization is null || !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(authorization.Parameter))

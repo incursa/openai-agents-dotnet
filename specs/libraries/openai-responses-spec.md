@@ -18,3 +18,11 @@ This specification covers the OpenAI Responses surface in `Incursa.OpenAI.Agents
 - `LIB-OAI-FILTER-001`: Run-level model input filters are applied during request mapping.
 - `LIB-OAI-REASONING-001`: Reasoning item ID policy can omit reasoning IDs from mapped input.
 - `LIB-OAI-STREAM-001`: Streaming execution reconstructs completed function-call arguments for emitted tool-call run items and final tool-call results.
+
+## Model and stream behavior
+
+[Model defaults](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiModelDefaults.cs) resolve the agent model, then the environment override, then the built-in default. Explicit reasoning and verbosity settings take precedence over model-family defaults. [Usage](../../src/Incursa.OpenAI.Agents/Core/AgentUsage.cs) derives missing totals from input and output, retains reported cache lifetimes and optionally preserves raw reports.
+
+The [turn executor](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesTurnExecutor.cs) rejects unsuccessful responses and unterminated streams before dispatch. [Retry decisions](../../src/Incursa.OpenAI.Agents/Core/ModelRetryDecision.cs) require explicit permission for requests that may repeat provider-side work. [Failure diagnostics](../../src/Incursa.OpenAI.Agents/Core/AgentRunFailure.cs) expose usage and completed checks on the original exception.
+
+[Persistent reasoning](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiPersistentReasoning.cs) uses local history, the hosted clock and a 24-hour deadline. A passive deadline checkpoint requires explicit renewal and remaining turns. [Programmatic calls](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesResponseMapper.cs) must reference an active program and a function that permits that caller.

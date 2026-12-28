@@ -3,6 +3,27 @@ namespace Incursa.OpenAI.Agents;
 /// <summary>Represents persisted state for a running conversation session.</summary>
 public sealed class AgentSession
 {
+    /// <summary>Remaining run limit at interruption.</summary>
+    public int? MaxTurns { get; set; }
+
+    /// <summary>Reason for a provider pause.</summary>
+    public string? CheckpointReason { get; set; }
+
+    /// <summary>Guardrail evaluations completed through this checkpoint.</summary>
+    public IReadOnlyList<GuardrailResult> GuardrailResults { get; set; } = [];
+
+    /// <summary>User messages staged for the next model call.</summary>
+    public IReadOnlyList<string> PendingInput { get; set; } = [];
+
+    /// <summary>Transfer to complete after pending tool decisions.</summary>
+    public AgentConversationItem? PendingHandoff { get; set; }
+
+    /// <summary>Whether destination input checks must remain enabled on resume.</summary>
+    public bool RequiresHandoffInputGuardrails { get; set; }
+
+    /// <summary>Model usage recorded for the current run.</summary>
+    public AgentUsage Usage { get; set; } = new();
+
     /// <summary>Gets or sets the unique session key.</summary>
     public required string SessionKey { get; init; }
 
@@ -36,12 +57,19 @@ public sealed class AgentSession
     /// <summary>Gets or sets optimistic concurrency version.</summary>
     public long Version { get; set; }
 
-    /// <summary>Creates a shallow copy of session state for immutable operations.</summary>
+    /// <summary>Creates a detached copy of session state for immutable operations.</summary>
     /// <returns>A cloned session instance.</returns>
     public AgentSession Clone() => new()
     {
         SessionKey = SessionKey,
-        Conversation = Conversation.ToList(),
+        MaxTurns = MaxTurns,
+        CheckpointReason = CheckpointReason,
+        Conversation = Snapshot(Conversation),
+        Usage = Usage.Snapshot(),
+        GuardrailResults = GuardrailResults.Select(result => result.Snapshot()).ToArray(),
+        PendingInput = PendingInput.ToArray(),
+        PendingHandoff = PendingHandoff is null ? null : PendingHandoff with { Data = PendingHandoff.Data?.DeepClone() },
+        RequiresHandoffInputGuardrails = RequiresHandoffInputGuardrails,
         CurrentAgentName = CurrentAgentName,
         LastResponseId = LastResponseId,
         TurnsExecuted = TurnsExecuted,
@@ -52,4 +80,104 @@ public sealed class AgentSession
         TrimmedItemCount = TrimmedItemCount,
         Version = Version,
     };
+
+    internal static List<AgentConversationItem> Snapshot(IEnumerable<AgentConversationItem> items)
+        => items.Where(item => item is not null).Select(item => item with { Data = item.Data?.DeepClone() }).ToList();
+
+    internal bool HasPendingWork()
+    {
+        if (PendingApprovals.Count > 0 || PendingHandoff is not null || CheckpointReason is not null || PendingInput.Count > 0)
+        {
+            return true;
+        }
+
+        var open = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in Conversation)
+        {
+            if (item.ToolCallId is string id)
+            {
+                if (item.ItemType is AgentItemTypes.ToolCall or "mcp_approval_request" or "program")
+                {
+                    open.Add(id);
+                }
+                else if (item.ItemType is AgentItemTypes.ToolOutput or AgentItemTypes.ApprovalRejected or "mcp_approval_response" or "program_output")
+                {
+                    open.Remove(id);
+                }
+            }
+        }
+
+        return open.Count != 0;
+    }
+
+    /// <summary>Return a detached history window, deferring compaction until tool decisions and calls finish.</summary>
+    public AgentSession Compact(AgentSessionStoreOptions options)
+    {
+        AgentSession copy = Clone();
+        if (options.CompactionMode == Sessions.None || copy.HasPendingWork())
+        {
+            return copy;
+        }
+
+        int count = copy.Conversation.Count;
+        int start = options.MaxConversationItems is int limit ? Math.Max(0, count - Math.Max(0, limit)) : 0;
+        if (options.MaxTurns is int turns && turns > 0)
+        {
+            for (int i = count - 1; i >= start; i--)
+            {
+                if (copy.Conversation[i].ItemType == AgentItemTypes.UserInput && --turns == 0)
+                {
+                    start = i;
+                    break;
+                }
+            }
+        }
+
+        if (start > 0)
+        {
+            copy.Conversation.RemoveRange(0, start);
+            copy.Conversation = PruneOrphans(copy.Conversation);
+            copy.TrimmedItemCount += count - copy.Conversation.Count;
+            copy.LastResponseId = null;
+        }
+
+        return copy;
+    }
+
+    internal static List<AgentConversationItem> PruneOrphans(IReadOnlyList<AgentConversationItem> items, string? activeHandoff = null)
+    {
+        var calls = new Dictionary<string, int>(StringComparer.Ordinal);
+        var keep = new bool[items.Count];
+        for (int i = 0; i < items.Count; i++)
+        {
+            AgentConversationItem item = items[i];
+            if (item.ToolCallId is string id)
+            {
+                if (item.ItemType is AgentItemTypes.ToolCall or "mcp_approval_request" or "program" or AgentItemTypes.HandoffRequested)
+                {
+                    if (item.ItemType == AgentItemTypes.HandoffRequested && id == activeHandoff)
+                    {
+                        keep[i] = true;
+                    }
+
+                    calls[id] = i;
+                    continue;
+                }
+
+                if (item.ItemType is AgentItemTypes.ToolOutput or AgentItemTypes.ApprovalRejected or "mcp_approval_response" or "program_output" or AgentItemTypes.HandoffOccurred)
+                {
+                    if (!calls.Remove(id, out int index))
+                    {
+                        continue;
+                    }
+
+                    keep[index] = true;
+                }
+            }
+
+            keep[i] = true;
+        }
+
+        return items.Where((_, index) => keep[index]).ToList();
+    }
 }

@@ -6,6 +6,10 @@ namespace Incursa.OpenAI.Agents;
 /// <summary>Represents a pending tool approval stored in a persisted session.</summary>
 public sealed record AgentSessionPendingApproval
 {
+    /// <summary>Dispatch began without a committed output. Verify the external outcome before retrying.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InvocationStarted { get; init; }
+
     /// <summary>Creates a pending approval entry with minimal fields.</summary>
     [JsonConstructor]
     public AgentSessionPendingApproval(string toolName, string toolCallId)

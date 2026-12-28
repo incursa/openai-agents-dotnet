@@ -21,6 +21,7 @@ public sealed class AgentBuilder<TContext>
 {
     private readonly string name;
     private readonly List<IAgentTool<TContext>> tools = [];
+    private readonly List<JsonObject> hostedTools = [];
     private readonly List<AgentHandoff<TContext>> handoffs = [];
     private readonly List<HostedMcpToolDefinition> hostedMcpTools = [];
     private readonly List<StreamableHttpMcpServerDefinition> streamableMcpServers = [];
@@ -67,6 +68,13 @@ public sealed class AgentBuilder<TContext>
     public AgentBuilder<TContext> WithHandoffDescription(string handoffDescription)
     {
         this.handoffDescription = handoffDescription;
+        return this;
+    }
+
+    /// <summary>Add a hosted Responses web search, image generation or programmatic tool.</summary>
+    public AgentBuilder<TContext> WithHostedTool(JsonObject definition)
+    {
+        hostedTools.Add(definition.DeepClone().AsObject());
         return this;
     }
 
@@ -216,6 +224,7 @@ public sealed class AgentBuilder<TContext>
             Instructions = instructions,
             HandoffDescription = handoffDescription,
             Tools = tools,
+            HostedTools = hostedTools.ToArray(),
             Handoffs = handoffs,
             HostedMcpTools = hostedMcpTools,
             StreamableMcpServers = streamableMcpServers,

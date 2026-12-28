@@ -23,7 +23,7 @@ This repo does not aim for full Python SDK parity. It tracks the included server
 
 - realtime voice
 - browser/computer-use
-- shell/apply-patch tools
+- shell, apply-patch and sandbox tools
 - evals
 - tracing/exporters
 - hosted UI/chat widgets
@@ -85,6 +85,8 @@ This repo does not aim for full Python SDK parity. It tracks the included server
 
 - Runner, approvals, guardrails, and sessions:
   - status: `covered`
+  - [Queue behavior tests](../../tests/Incursa.OpenAI.Agents.Tests/QueueParityTests.cs)
+  - [Runner behavior tests](../../tests/Incursa.OpenAI.Agents.Tests/RunnerParityTests.cs)
   - [``src/Incursa.OpenAI.Agents/Core/*``](../../src/Incursa.OpenAI.Agents/Core/)
   - [``tests/Incursa.OpenAI.Agents.Tests/AgentRunnerTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/AgentRunnerTests.cs)
   - [``tests/Incursa.OpenAI.Agents.Tests/ApprovalAndGuardrailTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/ApprovalAndGuardrailTests.cs)
@@ -92,10 +94,12 @@ This repo does not aim for full Python SDK parity. It tracks the included server
   - [``tests/Incursa.OpenAI.Agents.Tests/AgentBuilderTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/AgentBuilderTests.cs)
 - MCP:
   - status: `covered`
-  - `src/Incursa.OpenAI.Agents/Mcp/Mcp.cs`
+  - [Mcp behavior tests](../../tests/Incursa.OpenAI.Agents.Tests/McpParityTests.cs)
+  - [MCP transport and tool contracts](../../src/Incursa.OpenAI.Agents/Mcp/)
   - [``tests/Incursa.OpenAI.Agents.Tests/McpTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/McpTests.cs)
 - OpenAI Responses:
   - status: `covered`
+  - [Responses behavior tests](../../tests/Incursa.OpenAI.Agents.Tests/ResponsesParityTests.cs)
   - [``src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesClient.cs``](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesClient.cs)
   - [``src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesMapping.cs``](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesMapping.cs)
   - [``src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesRunner.cs``](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesRunner.cs)
@@ -110,6 +114,13 @@ This repo does not aim for full Python SDK parity. It tracks the included server
   - [``src/Incursa.OpenAI.Agents.Extensions/*``](../../src/Incursa.OpenAI.Agents.Extensions/)
   - [``tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs)
   - [``tests/Incursa.OpenAI.Agents.Tests/RuntimeObservabilityTests.cs``](../../tests/Incursa.OpenAI.Agents.Tests/RuntimeObservabilityTests.cs)
+
+## Runtime behavior
+
+- The [execution specification](../../specs/libraries/agent-execution-spec.md) covers queued input, tool decisions, destination guardrails, resume and retained history.
+- The [Responses specification](../../specs/libraries/openai-responses-spec.md) covers model defaults, usage, retries, hosted tools, deadline checkpoints and terminal streaming events.
+- The [MCP specification](../../specs/libraries/mcp-spec.md) covers discovery, approval identity, transport and structured content.
+- The [extensions specification](../../specs/libraries/extensions-integration-spec.md) covers host configuration and logging.
 
 ## Translation Rule
 

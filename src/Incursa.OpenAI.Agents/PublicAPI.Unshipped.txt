@@ -1,1 +1,225 @@
 #nullable enable
+Incursa.OpenAI.Agents.Agent<TContext>.HostedTools.get -> System.Collections.Generic.IReadOnlyList<System.Text.Json.Nodes.JsonObject!>!
+Incursa.OpenAI.Agents.Agent<TContext>.HostedTools.init -> void
+Incursa.OpenAI.Agents.Agent<TContext>.McpApprovalRequired.get -> System.Func<Incursa.OpenAI.Agents.Mcp.StreamableHttpMcpServerDefinition!, Incursa.OpenAI.Agents.Mcp.McpToolDescriptor!, bool>?
+Incursa.OpenAI.Agents.Agent<TContext>.McpApprovalRequired.init -> void
+Incursa.OpenAI.Agents.Agent<TContext>.McpInputGuardrails.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.IToolInputGuardrail<TContext>!>!>!
+Incursa.OpenAI.Agents.Agent<TContext>.McpInputGuardrails.init -> void
+Incursa.OpenAI.Agents.Agent<TContext>.McpOutputGuardrails.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.IToolOutputGuardrail<TContext>!>!>!
+Incursa.OpenAI.Agents.Agent<TContext>.McpOutputGuardrails.init -> void
+Incursa.OpenAI.Agents.AgentBuilder<TContext>.WithHostedTool(System.Text.Json.Nodes.JsonObject! definition) -> Incursa.OpenAI.Agents.AgentBuilder<TContext>!
+Incursa.OpenAI.Agents.AgentHandoff<TContext>.FailureErrorFormatter.get -> System.Func<System.Exception!, string!>?
+Incursa.OpenAI.Agents.AgentHandoff<TContext>.FailureErrorFormatter.init -> void
+Incursa.OpenAI.Agents.AgentHandoffRequest<TContext>.CallId.get -> string?
+Incursa.OpenAI.Agents.AgentHandoffRequest<TContext>.CallId.init -> void
+Incursa.OpenAI.Agents.AgentInputMessage
+Incursa.OpenAI.Agents.AgentInputMessage.<Clone>$() -> Incursa.OpenAI.Agents.AgentInputMessage!
+Incursa.OpenAI.Agents.AgentInputMessage.AgentInputMessage(string! Id, string! Text, bool Steer) -> void
+Incursa.OpenAI.Agents.AgentInputMessage.Deconstruct(out string! Id, out string! Text, out bool Steer) -> void
+Incursa.OpenAI.Agents.AgentInputMessage.Equals(Incursa.OpenAI.Agents.AgentInputMessage? other) -> bool
+Incursa.OpenAI.Agents.AgentInputMessage.Id.get -> string!
+Incursa.OpenAI.Agents.AgentInputMessage.Id.init -> void
+Incursa.OpenAI.Agents.AgentInputMessage.Steer.get -> bool
+Incursa.OpenAI.Agents.AgentInputMessage.Steer.init -> void
+Incursa.OpenAI.Agents.AgentInputMessage.Text.get -> string!
+Incursa.OpenAI.Agents.AgentInputMessage.Text.init -> void
+Incursa.OpenAI.Agents.AgentInputRecovery
+Incursa.OpenAI.Agents.AgentInputRecovery.<Clone>$() -> Incursa.OpenAI.Agents.AgentInputRecovery!
+Incursa.OpenAI.Agents.AgentInputRecovery.AgentInputRecovery(System.Guid Revision, bool Owned, System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.AgentInputMessage!>! Pending, System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.AgentInputMessage!>! Applying) -> void
+Incursa.OpenAI.Agents.AgentInputRecovery.Applying.get -> System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.AgentInputMessage!>!
+Incursa.OpenAI.Agents.AgentInputRecovery.Applying.init -> void
+Incursa.OpenAI.Agents.AgentInputRecovery.Deconstruct(out System.Guid Revision, out bool Owned, out System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.AgentInputMessage!>! Pending, out System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.AgentInputMessage!>! Applying) -> void
+Incursa.OpenAI.Agents.AgentInputRecovery.Equals(Incursa.OpenAI.Agents.AgentInputRecovery? other) -> bool
+Incursa.OpenAI.Agents.AgentInputRecovery.Owned.get -> bool
+Incursa.OpenAI.Agents.AgentInputRecovery.Owned.init -> void
+Incursa.OpenAI.Agents.AgentInputRecovery.Pending.get -> System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.AgentInputMessage!>!
+Incursa.OpenAI.Agents.AgentInputRecovery.Pending.init -> void
+Incursa.OpenAI.Agents.AgentInputRecovery.Revision.get -> System.Guid
+Incursa.OpenAI.Agents.AgentInputRecovery.Revision.init -> void
+Incursa.OpenAI.Agents.AgentPendingApproval<TContext>.InvocationStarted.get -> bool
+Incursa.OpenAI.Agents.AgentPendingApproval<TContext>.InvocationStarted.init -> void
+Incursa.OpenAI.Agents.AgentRunFailure
+Incursa.OpenAI.Agents.AgentRunInputQueue
+Incursa.OpenAI.Agents.AgentRunInputQueue.AgentRunInputQueue() -> void
+Incursa.OpenAI.Agents.AgentRunInputQueue.Enqueue(string! text) -> void
+Incursa.OpenAI.Agents.AgentRunInputQueue.PendingInput.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Incursa.OpenAI.Agents.AgentRunInputQueue.Steer(string! text) -> void
+Incursa.OpenAI.Agents.AgentRunInputQueue.TakePendingInput() -> System.Collections.Generic.IReadOnlyList<string!>!
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.Compaction.get -> Incursa.OpenAI.Agents.OpenAiResponsesCompaction?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.Compaction.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.InputGuardrailInputFormat.get -> Incursa.OpenAI.Agents.InputGuardrailInputFormat?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.InputGuardrailInputFormat.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.InputQueue.get -> Incursa.OpenAI.Agents.AgentRunInputQueue?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.InputQueue.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.InvalidOutputHandlerAsync.get -> System.Func<Incursa.OpenAI.Agents.AgentFinalOutput!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Incursa.OpenAI.Agents.AgentFinalOutput!>>?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.InvalidOutputHandlerAsync.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.MaxModelRetries.get -> int
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.MaxModelRetries.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.MaxTurnsHandlerAsync.get -> System.Func<Incursa.OpenAI.Agents.AgentRunState<TContext>!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Incursa.OpenAI.Agents.AgentFinalOutput?>>?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.MaxTurnsHandlerAsync.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.ModelRetryPolicy.get -> System.Func<System.Exception!, int, bool, Incursa.OpenAI.Agents.ModelRetryDecision!>?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.ModelRetryPolicy.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.OutputGuardrailBlockedMessage.get -> string?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.OutputGuardrailBlockedMessage.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.RemoteInputQueue.get -> Incursa.OpenAI.Agents.RemoteAgentRunInputQueue?
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.RemoteInputQueue.init -> void
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.RunHandoffInputGuardrails.get -> bool
+Incursa.OpenAI.Agents.AgentRunOptions<TContext>.RunHandoffInputGuardrails.init -> void
+Incursa.OpenAI.Agents.AgentRunResult<TContext>.CheckpointReason.get -> string?
+Incursa.OpenAI.Agents.AgentRunResult<TContext>.CheckpointReason.init -> void
+Incursa.OpenAI.Agents.AgentRunResult<TContext>.GuardrailResults.get -> System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.GuardrailResult!>!
+Incursa.OpenAI.Agents.AgentRunResult<TContext>.GuardrailResults.init -> void
+Incursa.OpenAI.Agents.AgentRunResult<TContext>.Usage.get -> Incursa.OpenAI.Agents.AgentUsage!
+Incursa.OpenAI.Agents.AgentRunResult<TContext>.Usage.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.AddInput(string! text) -> Incursa.OpenAI.Agents.AgentRunState<TContext>!
+Incursa.OpenAI.Agents.AgentRunState<TContext>.CheckpointReason.get -> string?
+Incursa.OpenAI.Agents.AgentRunState<TContext>.CheckpointReason.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.GuardrailResults.get -> System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.GuardrailResult!>!
+Incursa.OpenAI.Agents.AgentRunState<TContext>.GuardrailResults.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.HasRemainingTurns.get -> bool
+Incursa.OpenAI.Agents.AgentRunState<TContext>.MaxTurns.get -> int?
+Incursa.OpenAI.Agents.AgentRunState<TContext>.MaxTurns.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.PendingHandoff.get -> Incursa.OpenAI.Agents.AgentConversationItem?
+Incursa.OpenAI.Agents.AgentRunState<TContext>.PendingHandoff.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.PendingInput.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Incursa.OpenAI.Agents.AgentRunState<TContext>.PendingInput.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.RenewDeadline() -> Incursa.OpenAI.Agents.AgentRunState<TContext>!
+Incursa.OpenAI.Agents.AgentRunState<TContext>.RenewReasoningDeadline.get -> bool
+Incursa.OpenAI.Agents.AgentRunState<TContext>.RenewReasoningDeadline.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.RequiresHandoffInputGuardrails.get -> bool
+Incursa.OpenAI.Agents.AgentRunState<TContext>.RequiresHandoffInputGuardrails.init -> void
+Incursa.OpenAI.Agents.AgentRunState<TContext>.Usage.get -> Incursa.OpenAI.Agents.AgentUsage!
+Incursa.OpenAI.Agents.AgentRunState<TContext>.Usage.init -> void
+Incursa.OpenAI.Agents.AgentRunStatus.Checkpoint = 5 -> Incursa.OpenAI.Agents.AgentRunStatus
+Incursa.OpenAI.Agents.AgentSession.CheckpointReason.get -> string?
+Incursa.OpenAI.Agents.AgentSession.CheckpointReason.set -> void
+Incursa.OpenAI.Agents.AgentSession.Compact(Incursa.OpenAI.Agents.AgentSessionStoreOptions! options) -> Incursa.OpenAI.Agents.AgentSession!
+Incursa.OpenAI.Agents.AgentSession.GuardrailResults.get -> System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.GuardrailResult!>!
+Incursa.OpenAI.Agents.AgentSession.GuardrailResults.set -> void
+Incursa.OpenAI.Agents.AgentSession.MaxTurns.get -> int?
+Incursa.OpenAI.Agents.AgentSession.MaxTurns.set -> void
+Incursa.OpenAI.Agents.AgentSession.PendingHandoff.get -> Incursa.OpenAI.Agents.AgentConversationItem?
+Incursa.OpenAI.Agents.AgentSession.PendingHandoff.set -> void
+Incursa.OpenAI.Agents.AgentSession.PendingInput.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Incursa.OpenAI.Agents.AgentSession.PendingInput.set -> void
+Incursa.OpenAI.Agents.AgentSession.RequiresHandoffInputGuardrails.get -> bool
+Incursa.OpenAI.Agents.AgentSession.RequiresHandoffInputGuardrails.set -> void
+Incursa.OpenAI.Agents.AgentSession.Usage.get -> Incursa.OpenAI.Agents.AgentUsage!
+Incursa.OpenAI.Agents.AgentSession.Usage.set -> void
+Incursa.OpenAI.Agents.AgentSessionPendingApproval.InvocationStarted.get -> bool
+Incursa.OpenAI.Agents.AgentSessionPendingApproval.InvocationStarted.init -> void
+Incursa.OpenAI.Agents.AgentStreamEvent.Usage.get -> Incursa.OpenAI.Agents.AgentUsage?
+Incursa.OpenAI.Agents.AgentStreamEvent.Usage.init -> void
+Incursa.OpenAI.Agents.AgentTool<TContext>.AllowedCallers.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Incursa.OpenAI.Agents.AgentTool<TContext>.AllowedCallers.init -> void
+Incursa.OpenAI.Agents.AgentTool<TContext>.OutputSchema.get -> System.Text.Json.Nodes.JsonObject?
+Incursa.OpenAI.Agents.AgentTool<TContext>.OutputSchema.init -> void
+Incursa.OpenAI.Agents.AgentTool<TContext>.PropagateExceptions.get -> bool
+Incursa.OpenAI.Agents.AgentTool<TContext>.PropagateExceptions.init -> void
+Incursa.OpenAI.Agents.AgentToolErrorContext.Error.get -> System.Exception?
+Incursa.OpenAI.Agents.AgentToolErrorContext.Error.init -> void
+Incursa.OpenAI.Agents.AgentTurnResponse<TContext>.CheckpointReason.get -> string?
+Incursa.OpenAI.Agents.AgentTurnResponse<TContext>.CheckpointReason.init -> void
+Incursa.OpenAI.Agents.AgentTurnResponse<TContext>.Usage.get -> Incursa.OpenAI.Agents.AgentUsage!
+Incursa.OpenAI.Agents.AgentTurnResponse<TContext>.Usage.init -> void
+Incursa.OpenAI.Agents.AgentUsage
+Incursa.OpenAI.Agents.AgentUsage.<Clone>$() -> Incursa.OpenAI.Agents.AgentUsage!
+Incursa.OpenAI.Agents.AgentUsage.AgentUsage() -> void
+Incursa.OpenAI.Agents.AgentUsage.CacheWriteTokens.get -> long
+Incursa.OpenAI.Agents.AgentUsage.CacheWriteTokens.init -> void
+Incursa.OpenAI.Agents.AgentUsage.CacheWriteTokens12Hours.get -> long?
+Incursa.OpenAI.Agents.AgentUsage.CacheWriteTokens12Hours.init -> void
+Incursa.OpenAI.Agents.AgentUsage.CacheWriteTokens30Minutes.get -> long?
+Incursa.OpenAI.Agents.AgentUsage.CacheWriteTokens30Minutes.init -> void
+Incursa.OpenAI.Agents.AgentUsage.CachedTokens.get -> long
+Incursa.OpenAI.Agents.AgentUsage.CachedTokens.init -> void
+Incursa.OpenAI.Agents.AgentUsage.Equals(Incursa.OpenAI.Agents.AgentUsage? other) -> bool
+Incursa.OpenAI.Agents.AgentUsage.InputTokens.get -> long
+Incursa.OpenAI.Agents.AgentUsage.InputTokens.init -> void
+Incursa.OpenAI.Agents.AgentUsage.OutputTokens.get -> long
+Incursa.OpenAI.Agents.AgentUsage.OutputTokens.init -> void
+Incursa.OpenAI.Agents.AgentUsage.RawUsage.get -> System.Collections.Generic.IReadOnlyList<System.Text.Json.Nodes.JsonObject!>!
+Incursa.OpenAI.Agents.AgentUsage.RawUsage.init -> void
+Incursa.OpenAI.Agents.AgentUsage.ReasoningTokens.get -> long
+Incursa.OpenAI.Agents.AgentUsage.ReasoningTokens.init -> void
+Incursa.OpenAI.Agents.AgentUsage.Requests.get -> int
+Incursa.OpenAI.Agents.AgentUsage.Requests.init -> void
+Incursa.OpenAI.Agents.AgentUsage.TotalTokens.get -> long
+Incursa.OpenAI.Agents.AgentUsage.TotalTokens.init -> void
+Incursa.OpenAI.Agents.GuardrailContext<TContext>.Input.get -> object!
+Incursa.OpenAI.Agents.GuardrailContext<TContext>.Input.init -> void
+Incursa.OpenAI.Agents.IAgentRunInputStore
+Incursa.OpenAI.Agents.IAgentRunInputStore.ReadAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<string?>
+Incursa.OpenAI.Agents.IAgentRunInputStore.TryReplaceAsync(string? expected, string! replacement, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Incursa.OpenAI.Agents.IContextualAgentSessionStore<TContext>
+Incursa.OpenAI.Agents.IContextualAgentSessionStore<TContext>.LoadAsync(string! sessionKey, TContext context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Incursa.OpenAI.Agents.AgentSession?>
+Incursa.OpenAI.Agents.IContextualAgentSessionStore<TContext>.SaveAsync(Incursa.OpenAI.Agents.AgentSession! session, TContext context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+Incursa.OpenAI.Agents.InputGuardrailInputFormat
+Incursa.OpenAI.Agents.InputGuardrailInputFormat.InputItems = 1 -> Incursa.OpenAI.Agents.InputGuardrailInputFormat
+Incursa.OpenAI.Agents.InputGuardrailInputFormat.Preserve = 0 -> Incursa.OpenAI.Agents.InputGuardrailInputFormat
+Incursa.OpenAI.Agents.Mcp.McpClientOptions.MaxListPages.get -> int?
+Incursa.OpenAI.Agents.Mcp.McpClientOptions.MaxListPages.init -> void
+Incursa.OpenAI.Agents.Mcp.McpClientOptions.MaxRetryDelay.get -> System.TimeSpan?
+Incursa.OpenAI.Agents.Mcp.McpClientOptions.MaxRetryDelay.init -> void
+Incursa.OpenAI.Agents.Mcp.McpClientOptions.RenewExpiredSession.get -> bool
+Incursa.OpenAI.Agents.Mcp.McpClientOptions.RenewExpiredSession.init -> void
+Incursa.OpenAI.Agents.Mcp.McpToolCallResult.IsError.get -> bool
+Incursa.OpenAI.Agents.Mcp.McpToolCallResult.IsError.init -> void
+Incursa.OpenAI.Agents.Mcp.McpToolDescriptor.Annotations.get -> System.Text.Json.Nodes.JsonObject?
+Incursa.OpenAI.Agents.Mcp.McpToolDescriptor.Annotations.init -> void
+Incursa.OpenAI.Agents.Mcp.StreamableHttpMcpClient.InvalidateToolsCache() -> void
+Incursa.OpenAI.Agents.Mcp.StreamableHttpMcpServerDefinition.UseStructuredContent.get -> bool
+Incursa.OpenAI.Agents.Mcp.StreamableHttpMcpServerDefinition.UseStructuredContent.init -> void
+Incursa.OpenAI.Agents.ModelRetryDecision
+Incursa.OpenAI.Agents.ModelRetryDecision.ApproveUnsafeReplay.get -> bool
+Incursa.OpenAI.Agents.ModelRetryDecision.ApproveUnsafeReplay.init -> void
+Incursa.OpenAI.Agents.ModelRetryDecision.Delay.get -> System.TimeSpan
+Incursa.OpenAI.Agents.ModelRetryDecision.Delay.init -> void
+Incursa.OpenAI.Agents.ModelRetryDecision.ModelRetryDecision() -> void
+Incursa.OpenAI.Agents.ModelRetryDecision.Retry.get -> bool
+Incursa.OpenAI.Agents.ModelRetryDecision.Retry.init -> void
+Incursa.OpenAI.Agents.OpenAiResponseException
+Incursa.OpenAI.Agents.OpenAiResponseException.ResponseId.get -> string?
+Incursa.OpenAI.Agents.OpenAiResponseException.Status.get -> string!
+Incursa.OpenAI.Agents.OpenAiResponseException.Usage.get -> Incursa.OpenAI.Agents.AgentUsage!
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.CompactAsync(Incursa.OpenAI.Agents.IAgentSessionStore! store, string! sessionKey, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Incursa.OpenAI.Agents.AgentUsage!>!
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.MaxRollbackItems.get -> int?
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.MaxRollbackItems.init -> void
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.Model.get -> string!
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.Model.init -> void
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.OpenAiResponsesCompaction(System.Net.Http.HttpClient! client) -> void
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.Path.get -> string!
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.Path.init -> void
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.Threshold.get -> int
+Incursa.OpenAI.Agents.OpenAiResponsesCompaction.Threshold.init -> void
+Incursa.OpenAI.Agents.RemoteAgentRunInputQueue
+Incursa.OpenAI.Agents.RemoteAgentRunInputQueue.ConfirmTransferAsync(System.Collections.Generic.IReadOnlyList<string!>! ids, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+Incursa.OpenAI.Agents.RemoteAgentRunInputQueue.EnqueueAsync(string! text, string? messageId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<string!>!
+Incursa.OpenAI.Agents.RemoteAgentRunInputQueue.InspectAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Incursa.OpenAI.Agents.AgentInputRecovery!>!
+Incursa.OpenAI.Agents.RemoteAgentRunInputQueue.RecoverAsync(System.Guid revision, System.Collections.Generic.IReadOnlyDictionary<string!, bool>! transferred, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+Incursa.OpenAI.Agents.RemoteAgentRunInputQueue.RemoteAgentRunInputQueue(Incursa.OpenAI.Agents.IAgentRunInputStore! store, System.TimeSpan? pollInterval = null) -> void
+Incursa.OpenAI.Agents.RemoteAgentRunInputQueue.SteerAsync(string! text, string? messageId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<string!>!
+Incursa.OpenAI.Agents.ToolOrigin.ProgramCallId.get -> string?
+Incursa.OpenAI.Agents.ToolOrigin.ProgramCallId.init -> void
+Incursa.OpenAI.Agents.ToolOrigin.RecipientId.get -> string?
+Incursa.OpenAI.Agents.ToolOrigin.RecipientId.init -> void
+override Incursa.OpenAI.Agents.AgentInputMessage.Equals(object? obj) -> bool
+override Incursa.OpenAI.Agents.AgentInputMessage.GetHashCode() -> int
+override Incursa.OpenAI.Agents.AgentInputMessage.ToString() -> string!
+override Incursa.OpenAI.Agents.AgentInputRecovery.Equals(object? obj) -> bool
+override Incursa.OpenAI.Agents.AgentInputRecovery.GetHashCode() -> int
+override Incursa.OpenAI.Agents.AgentInputRecovery.ToString() -> string!
+override Incursa.OpenAI.Agents.AgentUsage.Equals(object? obj) -> bool
+override Incursa.OpenAI.Agents.AgentUsage.GetHashCode() -> int
+override Incursa.OpenAI.Agents.AgentUsage.ToString() -> string!
+static Incursa.OpenAI.Agents.AgentInputMessage.operator !=(Incursa.OpenAI.Agents.AgentInputMessage? left, Incursa.OpenAI.Agents.AgentInputMessage? right) -> bool
+static Incursa.OpenAI.Agents.AgentInputMessage.operator ==(Incursa.OpenAI.Agents.AgentInputMessage? left, Incursa.OpenAI.Agents.AgentInputMessage? right) -> bool
+static Incursa.OpenAI.Agents.AgentInputRecovery.operator !=(Incursa.OpenAI.Agents.AgentInputRecovery? left, Incursa.OpenAI.Agents.AgentInputRecovery? right) -> bool
+static Incursa.OpenAI.Agents.AgentInputRecovery.operator ==(Incursa.OpenAI.Agents.AgentInputRecovery? left, Incursa.OpenAI.Agents.AgentInputRecovery? right) -> bool
+static Incursa.OpenAI.Agents.AgentRunFailure.GetGuardrailResults(System.Exception! error) -> System.Collections.Generic.IReadOnlyList<Incursa.OpenAI.Agents.GuardrailResult!>!
+static Incursa.OpenAI.Agents.AgentRunFailure.GetStage(System.Exception! error) -> string?
+static Incursa.OpenAI.Agents.AgentRunFailure.GetState<TContext>(System.Exception! error) -> Incursa.OpenAI.Agents.AgentRunState<TContext>?
+static Incursa.OpenAI.Agents.AgentRunFailure.GetUsage(System.Exception! error) -> Incursa.OpenAI.Agents.AgentUsage?
+static Incursa.OpenAI.Agents.AgentUsage.operator !=(Incursa.OpenAI.Agents.AgentUsage? left, Incursa.OpenAI.Agents.AgentUsage? right) -> bool
+static Incursa.OpenAI.Agents.AgentUsage.operator ==(Incursa.OpenAI.Agents.AgentUsage? left, Incursa.OpenAI.Agents.AgentUsage? right) -> bool

@@ -52,4 +52,7 @@ public sealed record McpToolDescriptor
     /// </summary>
 
     public bool RequiresApproval { get; init; }
+
+    /// <summary>Advisory tool annotations supplied by the server.</summary>
+    public JsonObject? Annotations { get; init; }
 }

@@ -130,11 +130,23 @@ public sealed class OpenAiResponsesOptions
 
     public bool EnableMcpLoggingObserver { get; set; } = true;
 
+    /// <summary>Maximum pages per automatic MCP tool listing.</summary>
+    public int? McpMaxListPages { get; set; }
+
+    /// <summary>Optional upper bound on MCP retry delays.</summary>
+    public TimeSpan? McpMaxRetryDelay { get; set; }
+
+    /// <summary>Allow another MCP session after expiry.</summary>
+    public bool McpRenewExpiredSession { get; set; }
+
     internal McpClientOptions ToMcpClientOptions(IMcpClientObserver? observer)
         => new()
         {
             RetryCount = McpRetryCount,
             RetryDelay = McpRetryDelay,
+            MaxListPages = McpMaxListPages,
+            MaxRetryDelay = McpMaxRetryDelay,
+            RenewExpiredSession = McpRenewExpiredSession,
             Observer = observer,
         };
 }

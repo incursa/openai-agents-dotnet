@@ -12,6 +12,12 @@ public sealed class FileAgentSessionStore : IVersionedAgentSessionStore
         WriteIndented = true,
     };
 
+    // Bound lock storage while serializing read/check/replace across instances in this process.
+    private static readonly SemaphoreSlim[] Gates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    private static SemaphoreSlim Gate(string path)
+        => Gates[(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(Path.GetFullPath(path)) % Gates.Length];
+
     private readonly string directoryPath;
     private readonly AgentSessionStoreOptions options;
 
@@ -47,28 +53,37 @@ public sealed class FileAgentSessionStore : IVersionedAgentSessionStore
     public async ValueTask<AgentSession?> LoadAsync(string sessionKey, CancellationToken cancellationToken)
     {
         var path = GetSessionPath(sessionKey);
-        if (!File.Exists(path))
+        var gate = Gate(path);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            return null;
-        }
-
-        AgentSession? session = await LoadSessionFromPathAsync(path, cancellationToken).ConfigureAwait(false);
-        if (session is null)
-        {
-            return null;
-        }
-
-        if (InMemoryAgentSessionStore.IsExpired(session, DateTimeOffset.UtcNow))
-        {
-            if (options.CleanupExpiredOnLoad)
+            if (!File.Exists(path))
             {
-                File.Delete(path);
+                return null;
             }
 
-            return null;
-        }
+            AgentSession? session = await LoadSessionFromPathAsync(path, cancellationToken).ConfigureAwait(false);
+            if (session is null)
+            {
+                return null;
+            }
 
-        return session.Clone();
+            if (InMemoryAgentSessionStore.IsExpired(session, DateTimeOffset.UtcNow))
+            {
+                if (options.CleanupExpiredOnLoad)
+                {
+                    File.Delete(path);
+                }
+
+                return null;
+            }
+
+            return session.Clone();
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>Saves a session without specifying cancellation.</summary>
@@ -90,26 +105,44 @@ public sealed class FileAgentSessionStore : IVersionedAgentSessionStore
         }
 
         var finalPath = GetSessionPath(session.SessionKey);
-        AgentSession? existing = File.Exists(finalPath)
-            ? await LoadSessionFromPathAsync(finalPath, cancellationToken).ConfigureAwait(false)
-            : null;
-
-        if (existing is not null && existing.Version != session.Version)
+        var gate = Gate(finalPath);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            throw new AgentSessionVersionMismatchException(session.SessionKey, session.Version, existing.Version);
+            AgentSession? existing = File.Exists(finalPath)
+                ? await LoadSessionFromPathAsync(finalPath, cancellationToken).ConfigureAwait(false)
+                : null;
+
+            if (existing is not null && existing.Version != session.Version)
+            {
+                throw new AgentSessionVersionMismatchException(session.SessionKey, session.Version, existing.Version);
+            }
+
+            AgentSession prepared = InMemoryAgentSessionStore.PrepareForSave(session, existing, options, DateTimeOffset.UtcNow);
+            var tempPath = $"{finalPath}.{Guid.NewGuid():N}.tmp";
+
+            try
+            {
+                await using (FileStream stream = File.Create(tempPath))
+                {
+                    await JsonSerializer.SerializeAsync(stream, prepared, SerializerOptions, cancellationToken).ConfigureAwait(false);
+                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Move(tempPath, finalPath, overwrite: true);
+            }
+            finally
+            {
+                File.Delete(tempPath);
+            }
+
+            InMemoryAgentSessionStore.ApplySavedState(session, prepared);
         }
-
-        AgentSession prepared = InMemoryAgentSessionStore.PrepareForSave(session, existing, options, DateTimeOffset.UtcNow);
-        var tempPath = $"{finalPath}.{Guid.NewGuid():N}.tmp";
-
-        await using (FileStream stream = File.Create(tempPath))
+        finally
         {
-            await JsonSerializer.SerializeAsync(stream, prepared, SerializerOptions, cancellationToken).ConfigureAwait(false);
-            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            gate.Release();
         }
-
-        File.Move(tempPath, finalPath, overwrite: true);
-        InMemoryAgentSessionStore.ApplySavedState(session, prepared);
     }
 
     /// <summary>Removes expired sessions without specifying cancellation.</summary>
@@ -129,14 +162,21 @@ public sealed class FileAgentSessionStore : IVersionedAgentSessionStore
         foreach (var file in Directory.EnumerateFiles(directoryPath, "*.json"))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            AgentSession? session = await LoadSessionFromPathAsync(file, cancellationToken).ConfigureAwait(false);
-            if (session is null || !InMemoryAgentSessionStore.IsExpired(session, DateTimeOffset.UtcNow))
+            var gate = Gate(file);
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
-                continue;
+                if (File.Exists(file) && await LoadSessionFromPathAsync(file, cancellationToken).ConfigureAwait(false) is { } session
+                    && InMemoryAgentSessionStore.IsExpired(session, DateTimeOffset.UtcNow))
+                {
+                    File.Delete(file);
+                    removed++;
+                }
             }
-
-            File.Delete(file);
-            removed++;
+            finally
+            {
+                gate.Release();
+            }
         }
 
         return removed;
