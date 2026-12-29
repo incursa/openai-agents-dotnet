@@ -1,14 +1,3 @@
----
-workbench:
-  type: guide
-  workItems: []
-  codeRefs:
-    - samples/Incursa.OpenAI.Agents.ConsoleSample/Program.cs
-    - samples/Incursa.OpenAI.Agents.HostSample/Program.cs
-  pathHistory: []
-  path: /docs/quickstart.md
----
-
 # Quickstart
 
 `Incursa.OpenAI.Agents` is a .NET runtime-first SDK for building agent-driven workflows.

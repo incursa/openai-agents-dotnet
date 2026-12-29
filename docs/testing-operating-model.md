@@ -1,20 +1,11 @@
----
-workbench:
-  type: doc
-  workItems: []
-  codeRefs: []
-  pathHistory: []
-  path: /docs/testing-operating-model.md
----
-
 # Testing Operating Model
 
-The repo uses four quality lanes:
+## Test lanes
 
 - `smoke`: fast curated checks tagged with `Category=Smoke`
 - `blocking`: required non-Docker validation over the maintained solution
 - `observational`: visible `Category=KnownIssue` regressions that do not block the lane
-- `advisory`: blocking tests plus package coverage, mutation evidence, fuzz corpus checks, then Workbench normalization
+- `advisory`: blocking tests plus package coverage, mutation testing, and fuzz corpus checks
 - `integration`: Docker-backed checks tagged with `Category=Integration` and `RequiresDocker=true`
 
 Benchmark suites and fuzz harnesses live alongside these lanes under [``benchmarks/``](../benchmarks/README.md) and [``fuzz/``](../fuzz/README.md) for hot-path and parser-robustness evidence.

@@ -1,12 +1,3 @@
----
-workbench:
-  type: doc
-  workItems: []
-  codeRefs: []
-  pathHistory: []
-  path: /docs/testing-known-issues.md
----
-
 # Testing Known Issues
 
 The observational lane is available, but the repo currently has no intentionally tracked `Category=KnownIssue` tests.

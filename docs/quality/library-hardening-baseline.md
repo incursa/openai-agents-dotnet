@@ -1,12 +1,3 @@
----
-workbench:
-  type: doc
-  workItems: []
-  codeRefs: []
-  pathHistory: []
-  path: /docs/quality/library-hardening-baseline.md
----
-
 # Library Hardening Baseline
 
 This repo treats the following artifacts as the minimum hardening baseline for a public library:

@@ -1,12 +1,3 @@
----
-workbench:
-  type: doc
-  workItems: []
-  codeRefs: []
-  pathHistory: []
-  path: /docs/parity/maintenance-checklist.md
----
-
 # Included Surface Maintenance Checklist
 
 Use this checklist when tracked upstream changes land in the included server-side runtime surface.

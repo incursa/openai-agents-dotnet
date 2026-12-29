@@ -89,8 +89,8 @@ repos:
         stages: [manual]
         files: "(?i)\\.(cs|csproj|sln|slnx|props|targets|runsettings|json|ya?ml|ps1)$"
         pass_filenames: false
-      - id: workbench-quality-evidence
-        name: workbench quality evidence
+      - id: quality-evidence
+        name: quality evidence
         language: system
         entry: pwsh -NoProfile -File scripts/quality/run-quality-evidence.ps1
         stages: [manual]

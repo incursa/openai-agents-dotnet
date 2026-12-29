@@ -1,36 +1,19 @@
----
-workbench:
-  type: doc
-  workItems:
-    - TASK-0001
-  codeRefs: []
-  path: /docs/60-tracking/audio-delivery-roadmap.md
-  pathHistory: []
----
-
 # Audio delivery roadmap
 
-## Summary
+The audio release covers file transcription and text-to-speech. Realtime voice and tracing have separate design tracks.
 
-This roadmap tracks the audio release and its immediate follow-on design work.
+## Release sequence
 
-## Planned Sequence
+1. Define the [release scope and success criteria](../10-product/audio-apis-v1-roadmap.md).
+2. Document the [architecture](../20-architecture/audio-apis-v1.md) and the decisions to [expose a standalone audio API](../40-decisions/adr-standalone-audio-api-surface.md) and [keep realtime voice separate](../40-decisions/adr-realtime-voice-separate-subsystem.md).
+3. Define the [core audio contracts](../../specs/libraries/openai-audio-spec.md) and implement the client adapter.
+4. Implement file transcription with optional word and segment timestamps.
+5. Implement text-to-speech with binary audio output.
+6. Add [dependency injection options and host integration](../../specs/libraries/extensions-integration-spec.md#requirements).
+7. Verify behavior with tests, update public API baselines, and prepare the release.
+8. Update [samples](../../samples/), documentation, and the [parity scope](../parity/manifest.md).
 
-1. `TASK-0001` roadmap and release framing
-2. `TASK-0002` architecture and ADRs
-3. `TASK-0003` core audio contracts and adapter
-4. `TASK-0004` transcription implementation
-5. `TASK-0005` text-to-speech implementation
-6. `TASK-0006` DI options and host integration
-7. `TASK-0007` tests, public API baselines, and release prep
-8. `TASK-0008` samples, docs, and scope updates
-9. `SPIKE-0001` realtime voice subsystem design
-10. `SPIKE-0002` tracing and exporters design
+## Follow-on designs
 
-## Initial Board Intent
-
-- `Next`: `TASK-0001`, `TASK-0002`, `TASK-0003`
-- `Draft`: `TASK-0004` through `TASK-0008`, `SPIKE-0001`, `SPIKE-0002`
-- `Now`: empty until implementation work begins
-
-## Notes
+- [Realtime voice subsystem](../20-architecture/realtime-voice-subsystem.md)
+- [Tracing and exporters](../20-architecture/tracing-and-exporters.md)

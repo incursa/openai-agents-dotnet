@@ -1,13 +1,3 @@
----
-workbench:
-  type: doc
-  workItems:
-    - TASK-0008
-  codeRefs: []
-  pathHistory: []
-  path: /docs/parity/manifest.md
----
-
 # Included Parity Manifest
 
 This repo does not aim for full Python SDK parity. It tracks the included server-side runtime surfaces closely enough that upstream changes in those areas can be translated deliberately.

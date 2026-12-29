@@ -1,16 +1,3 @@
----
-workbench:
-  type: runbook
-  workItems:
-    - TASK-0009
-  codeRefs:
-    - /tools/upstream-sync/Invoke-UpstreamSync.ps1
-    - /tools/upstream-sync/state.json
-    - /tools/upstream-sync/README.md
-  pathHistory: []
-  path: /docs/50-runbooks/upstream-sync.md
----
-
 # Upstream sync
 
 Use this runbook when you need to review and translate new upstream changes from the local `openai-agents-python` and `openai-agents-js` clones into this .NET repository.
@@ -28,7 +15,6 @@ Use this runbook when you need to review and translate new upstream changes from
 - Parity scope: [``docs/parity/manifest.md``](../parity/manifest.md)
 - Maintenance checklist: [``docs/parity/maintenance-checklist.md``](../parity/maintenance-checklist.md)
 - Tracking state: [``tools/upstream-sync/state.json``](../../tools/upstream-sync/state.json)
-- Current work item: [``docs/70-work/items/TASK-0009-upstream-sync-workflow.md``](../70-work/items/TASK-0009-upstream-sync-workflow.md)
 
 ## Operator flow
 

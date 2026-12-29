@@ -1,14 +1,3 @@
----
-workbench:
-  type: guide
-  workItems:
-    - TASK-0002
-    - TASK-0003
-  codeRefs: []
-  path: /docs/20-architecture/audio-apis-v1.md
-  pathHistory: []
----
-
 # Audio APIs v1 architecture
 
 ## Notes

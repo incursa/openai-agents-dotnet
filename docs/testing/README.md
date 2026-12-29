@@ -1,26 +1,16 @@
----
-workbench:
-  type: doc
-  workItems: []
-  codeRefs: []
-  pathHistory: []
-  path: /docs/testing/README.md
----
-
 # Test Documentation
 
 This folder describes the XML doc schema for the xUnit test suite and hosts generated test inventory artifacts.
 
-Workbench quality integration uses:
+## Quality checks and references
 
-- Authored intent contract: [``docs/30-contracts/test-gate.contract.yaml``](../30-contracts/test-gate.contract.yaml)
+- [Test lanes and artifacts](../30-contracts/test-gate.contract.yaml)
 - Smoke lane: [``scripts/quality/run-smoke-tests.ps1``](../../scripts/quality/run-smoke-tests.ps1)
 - Blocking lane: [``scripts/quality/run-blocking-tests.ps1``](../../scripts/quality/run-blocking-tests.ps1)
 - Observational lane: [``scripts/quality/run-observational-tests.ps1``](../../scripts/quality/run-observational-tests.ps1)
 - Advisory evidence runner: [``scripts/quality/run-advisory-quality-tests.ps1``](../../scripts/quality/run-advisory-quality-tests.ps1)
 - Mutation lane: [``scripts/quality/run-library-mutation.ps1``](../../scripts/quality/run-library-mutation.ps1)
-- Full quality workflow: [``scripts/quality/run-quality-evidence.ps1``](../../scripts/quality/run-quality-evidence.ps1) - runs advisory tests, mutation evidence, fuzz corpus checks, and Workbench normalization in one pass.
-- Normalized Workbench outputs: `artifacts/quality/testing/`
+- [`scripts/quality/run-quality-evidence.ps1`](../../scripts/quality/run-quality-evidence.ps1) runs advisory tests, collects package coverage, and runs mutation and fuzz corpus checks.
 - Benchmarks: [``benchmarks/README.md``](../../benchmarks/README.md)
 - Fuzz harnesses: [``fuzz/README.md``](../../fuzz/README.md), [``fuzz/corpus/README.md``](../../fuzz/corpus/README.md)
 - Operating model: [``docs/testing-operating-model.md``](../testing-operating-model.md)

@@ -1,13 +1,3 @@
----
-workbench:
-  type: guide
-  workItems:
-    - SPIKE-0001
-  codeRefs: []
-  path: /docs/20-architecture/realtime-voice-subsystem.md
-  pathHistory: []
----
-
 # Realtime voice subsystem design
 
 ## Notes

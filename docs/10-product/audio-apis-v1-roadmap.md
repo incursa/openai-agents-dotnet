@@ -1,13 +1,3 @@
----
-workbench:
-  type: spec
-  workItems:
-    - TASK-0001
-  codeRefs: []
-  path: /docs/10-product/audio-apis-v1-roadmap.md
-  pathHistory: []
----
-
 # Audio APIs v1 roadmap
 
 ## Summary
