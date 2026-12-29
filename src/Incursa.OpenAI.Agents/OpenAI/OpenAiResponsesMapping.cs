@@ -390,6 +390,7 @@ internal sealed class OpenAiResponsesRequestMapper
 
     private static FunctionCallOutputResponseItem CreateFunctionCallOutputItem(AgentConversationItem item)
     {
+        item = AgentToolResult.ForReplay(item);
         FunctionCallOutputResponseItem toolOutput = ResponseItem.CreateFunctionCallOutputItem(
             item.ToolCallId ?? Guid.NewGuid().ToString("n"),
             item.Text ?? item.Data?.ToJsonString(SerializerOptions) ?? string.Empty);

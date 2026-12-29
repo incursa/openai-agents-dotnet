@@ -194,6 +194,193 @@ public sealed class ResponsesParityTests
         Assert.True(response["approve"]?.GetValue<bool>());
     }
 
+    /// <summary>An empty pause still expires the preceding renewal.</summary>
+    /// <intent>Require an unambiguous fresh update after filtering, before session admission.</intent>
+    /// <scenario>LIB-OAI-REASONING-001</scenario>
+    /// <behavior>Dropping or copying just one identical update fails without consuming a turn.</behavior>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FilteredRenewal(bool stream)
+    {
+        var pause = JsonNode.Parse("""
+            {"id":"pause","status":"incomplete","incomplete_details":{"reason":"reasoning_deadline_exceeded"},"output":[]}
+            """)!.AsObject();
+        var client = new Client(pause, pause, Message("done"));
+        var store = new InMemoryAgentSessionStore();
+        var runner = new OpenAiResponsesRunner(client, store, null, null, null, null, null, null);
+        var agent = PersistentAgent();
+        var first = await runner.RunAsync(AgentRunRequest<int>.FromUserInput(agent, "start", 0, "expire", 3));
+        var second = await runner.RunAsync(AgentRunRequest<int>.FromState(first.State!.RenewDeadline(), 0));
+        var saved = (await store.LoadAsync("expire"))!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(AgentRunRequest<int>.FromState(second.State!, 0)));
+        var renewed = saved.ToRunState(agent).RenewDeadline();
+        AgentRunRequest<int> Filter(Func<IReadOnlyList<AgentConversationItem>, AgentConversationItem> select)
+            => AgentRunRequest<int>.FromState(renewed, 0, null, null, new()
+            {
+                ModelInputFilterAsync = (ctx, _) => ValueTask.FromResult<IReadOnlyList<AgentConversationItem>>([select(ctx.Conversation)]),
+            });
+
+        async Task RejectAsync(AgentRunRequest<int> request)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                if (stream)
+                {
+                    await foreach (var _ in runner.RunStreamingAsync(request))
+                    {
+                    }
+                }
+                else
+                {
+                    await runner.RunAsync(request);
+                }
+            });
+            Assert.Contains("renewal", error.Message);
+        }
+
+        await RejectAsync(Filter(items => items[^2]));
+        await RejectAsync(Filter(items => items[^1] with { Data = items[^1].Data?.DeepClone() }));
+        Assert.Equal(saved.Version, (await store.LoadAsync("expire"))!.Version);
+        Assert.Equal(2, client.Requests.Count);
+        var result = await runner.RunAsync(Filter(items => items[^1]));
+        Assert.Equal("done", result.FinalOutput?.Text);
+        Assert.Equal(3, result.TurnsExecuted);
+        Assert.Equal("configuration_update", Assert.Single(client.Requests.Last()["input"]!.AsArray())!["type"]!.ToString());
+    }
+
+    /// <summary>Retry a failed renewal write on another worker.</summary>
+    /// <intent>Reconcile rejection and lost acknowledgement without renewing twice.</intent>
+    /// <scenario>LIB-OAI-REASONING-001</scenario>
+    /// <behavior>Exactly one update reaches the model and the persisted history.</behavior>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoverRenewalWrite(bool committed)
+    {
+        var pause = JsonNode.Parse("""
+            {"id":"pause","status":"incomplete","incomplete_details":{"reason":"reasoning_deadline_exceeded"},"output":[]}
+            """)!.AsObject();
+        var client = new Client(pause, Message("done"));
+        var store = new RenewalStore(committed);
+        var agent = PersistentAgent();
+        var runner = new OpenAiResponsesRunner(client, store, null, null, null, null, null, null);
+        var first = await runner.RunAsync(new AgentRunRequest<int>(agent, 0) { MaxTurns = 2 });
+        var failure = await Assert.ThrowsAsync<IOException>(() => runner.RunAsync(AgentRunRequest<int>.FromState(first.State!.RenewDeadline(), 0)));
+        Assert.Single(client.Requests);
+        var retry = committed ? (await store.LoadAsync(first.SessionKey))!.ToRunState(agent) : AgentRunFailure.GetState<int>(failure)!;
+        var result = await runner.RunAsync(AgentRunRequest<int>.FromState(retry, 0));
+        Assert.Equal("done", result.FinalOutput?.Text);
+        Assert.Single(client.Requests.Last()["input"]!.AsArray());
+        Assert.Single((await store.LoadAsync(first.SessionKey))!.Conversation, item => item.ItemType == "configuration_update");
+    }
+
+    private sealed class RenewalStore(bool commit) : IAgentSessionStore
+    {
+        private readonly InMemoryAgentSessionStore inner = new();
+        private bool failed;
+
+        public async ValueTask<AgentSession?> LoadAsync(string sessionKey, CancellationToken cancellationToken)
+        {
+            var session = await inner.LoadAsync(sessionKey, cancellationToken);
+            return System.Text.Json.JsonSerializer.Deserialize<AgentSession>(System.Text.Json.JsonSerializer.Serialize(session));
+        }
+
+        public async ValueTask SaveAsync(AgentSession session, CancellationToken cancellationToken)
+        {
+            bool fail = !failed && session.Conversation.Any(item => item.ItemType == "configuration_update");
+            if (!fail || commit)
+            {
+                await inner.SaveAsync(session, cancellationToken);
+            }
+
+            if (fail)
+            {
+                failed = true;
+                throw new IOException();
+            }
+        }
+    }
+
+    /// <summary>Steering a dispatched renewal spends a turn and preserves its update.</summary>
+    /// <intent>Repeat filter validation before the corrected request.</intent>
+    /// <scenario>LIB-OAI-REASONING-001</scenario>
+    /// <behavior>The correction remains queued when its filter removes the renewal.</behavior>
+    [Fact]
+    public async Task SteeredRenewal()
+    {
+        var queue = new AgentRunInputQueue();
+        var pause = JsonNode.Parse("""
+            {"id":"pause","status":"incomplete","incomplete_details":{"reason":"reasoning_deadline_exceeded"},"output":[]}
+            """)!.AsObject();
+        var client = new Client(pause, Message("done")) { SteerOnSecondRequest = queue };
+        var store = new InMemoryAgentSessionStore();
+        var runner = new OpenAiResponsesRunner(client, store, null, null, null, null, null, null);
+        var agent = PersistentAgent();
+        var first = await runner.RunAsync(new AgentRunRequest<int>(agent, 0) { MaxTurns = 3 });
+        var request = AgentRunRequest<int>.FromState(first.State!.RenewDeadline(), 0, null, null, new()
+        {
+            InputQueue = queue,
+            ModelInputFilterAsync = (ctx, _) => ValueTask.FromResult<IReadOnlyList<AgentConversationItem>>([ctx.Conversation.Last()]),
+        });
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(request));
+        Assert.Contains("renewal", error.Message);
+        Assert.Equal("correction", Assert.Single(queue.PendingInput));
+        var saved = (await store.LoadAsync(first.SessionKey))!;
+        Assert.Equal(2, saved.TurnsExecuted);
+        var retry = AgentRunRequest<int>.FromState(saved.ToRunState(agent), 0, null, null, new() { InputQueue = queue });
+        var done = await runner.RunAsync(retry);
+        Assert.Equal("done", done.FinalOutput?.Text);
+        Assert.Equal(3, done.TurnsExecuted);
+        Assert.Equal(2, client.Requests.Last()["input"]!.AsArray().Count);
+        Assert.Empty(queue.PendingInput);
+    }
+
+    /// <summary>Withheld tool results close a renewed run.</summary>
+    /// <intent>Prevent a second invocation after a cancelled output check.</intent>
+    /// <scenario>LIB-OAI-REASONING-001</scenario>
+    /// <behavior>The saved session cannot dispatch more work or expose the result.</behavior>
+    [Fact]
+    public async Task UnpublishedRenewedTool()
+    {
+        var pause = JsonNode.Parse("""
+            {"id":"pause","status":"incomplete","incomplete_details":{"reason":"reasoning_deadline_exceeded"},"output":[]}
+            """)!.AsObject();
+        var work = JsonNode.Parse("""
+            {"id":"work","output":[{"type":"function_call","name":"read","arguments":"{}","call_id":"a"}]}
+            """)!.AsObject();
+        var client = new Client(pause, work);
+        var store = new InMemoryAgentSessionStore();
+        var runner = new OpenAiResponsesRunner(client, store, null, null, null, null, null, null);
+        var agent = PersistentAgent(new AgentTool<int>
+        {
+            Name = "read",
+            ExecuteAsync = (_, _) => ValueTask.FromResult(new AgentToolResult("withheld")),
+            OutputGuardrails = [new CancelOutput()],
+        });
+        var first = await runner.RunAsync(new AgentRunRequest<int>(agent, 0) { MaxTurns = 3 });
+        var request = AgentRunRequest<int>.FromState(first.State!.RenewDeadline(), 0);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync(request));
+        var saved = (await store.LoadAsync(first.SessionKey))!;
+        Assert.DoesNotContain("withheld", System.Text.Json.JsonSerializer.Serialize(saved));
+        var retry = AgentRunRequest<int>.FromState(saved.ToRunState(agent), 0);
+        Assert.Contains("unrecoverable", (await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(retry))).Message);
+        Assert.Equal(2, client.Requests.Count);
+    }
+
+    private sealed class CancelOutput : IToolOutputGuardrail<int>
+    {
+        public ValueTask<GuardrailResult> EvaluateAsync(ToolOutputGuardrailContext<int> context, CancellationToken cancellationToken)
+            => throw new OperationCanceledException();
+    }
+
+    private static Agent<int> PersistentAgent(params AgentTool<int>[] tools) => new()
+    {
+        Name = "test",
+        Tools = tools,
+        ModelSettings = new Dictionary<string, object?> { ["reasoning"] = new { experimental = new { persistent = new { deadline = "24h" } } } },
+    };
+
     /// <summary>Passive deadlines pause and renew without resetting the turn limit.</summary>
     /// <intent>Verify clock and encrypted replay data on the wire.</intent>
     /// <scenario>LIB-OAI-REASONING-001</scenario>
@@ -206,11 +393,7 @@ public sealed class ResponsesParityTests
              "output":[{"type":"reasoning_deadline","id":"rd","deadline":"2026-12-15T00:00:00Z","reason":"activated"},
                        {"type":"reasoning","id":"rs","encrypted_content":"opaque","summary":[]}]}
             """)!.AsObject();
-        var agent = new Agent<int>
-        {
-            Name = "test",
-            ModelSettings = new Dictionary<string, object?> { ["reasoning"] = new { experimental = new { persistent = new { deadline = "24h" } } } },
-        };
+        var agent = PersistentAgent();
         var client = new Client(pause, Message("done"));
         var runner = new OpenAiResponsesRunner(client);
         var result = await runner.RunAsync(new AgentRunRequest<int>(agent, 0) { MaxTurns = 2 });
@@ -435,6 +618,7 @@ public sealed class ResponsesParityTests
     private sealed class Client(params JsonObject[] responses) : IOpenAiResponsesClient
     {
         private readonly Queue<JsonObject> turns = new(responses);
+        public AgentRunInputQueue? SteerOnSecondRequest { get; init; }
         public bool Stall { get; init; }
         public List<JsonObject> Requests { get; } = [];
         public IReadOnlyList<OpenAiResponsesStreamEvent> Frames { get; init; } = [];
@@ -442,6 +626,12 @@ public sealed class ResponsesParityTests
         public Task<OpenAiResponsesResponse> CreateResponseAsync(OpenAiResponsesRequest request, CancellationToken cancellationToken)
         {
             Requests.Add(OpenAiSdkSerialization.ToJsonObject(request.Options!));
+            if (Requests.Count == 2 && SteerOnSecondRequest is not null)
+            {
+                SteerOnSecondRequest.Steer("correction");
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             if (Stall)
             {
                 return WaitAsync(cancellationToken);

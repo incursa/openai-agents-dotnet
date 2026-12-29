@@ -10,6 +10,41 @@ namespace Incursa.OpenAI.Agents.Tests;
 /// <summary>Conformance tests for discovery, transport and logging.</summary>
 public sealed class McpParityTests
 {
+    /// <summary>Network errors affect only the failing request.</summary>
+    /// <intent>Keep the shared session and discovery cache through retries and terminal failures.</intent>
+    /// <scenario>LIB-MCP-RETRY-001</scenario>
+    /// <behavior>The next call reuses its session without exposing transport details.</behavior>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task SharedSessionAfterNetworkFailure(int retries)
+    {
+        int calls = 0;
+        var client = Create((request, _) =>
+        {
+            if (++calls == 1)
+            {
+                var listing = Result("""{"tools":[{"name":"read"}]}""");
+                listing.Headers.Add("Mcp-Session-Id", "existing");
+                return listing;
+            }
+
+            Assert.Equal("existing", Assert.Single(request.Headers.GetValues("Mcp-Session-Id")));
+            return calls switch
+            {
+                2 => throw new IOException("private request"),
+                3 when retries == 1 => throw new HttpRequestException("private request"),
+                _ => Result("""{"content":[{"text":"ok"}]}"""),
+            };
+        }, new() { RetryCount = retries, RetryDelay = TimeSpan.Zero, RenewExpiredSession = true });
+        Assert.Single(await client.ListToolsAsync());
+        var error = await Assert.ThrowsAsync<McpTransportException>(() => client.CallToolAsync("read"));
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.Single(await client.ListToolsAsync());
+        Assert.Equal("ok", (await client.CallToolAsync("read")).Text);
+        Assert.Equal(3 + retries, calls);
+    }
+
     /// <summary>Tool listings are paginated and cached before dynamic filtering.</summary>
     /// <intent>Protect nested schema and annotation values against caller mutation.</intent>
     /// <scenario>LIB-MCP-CACHE-001</scenario>

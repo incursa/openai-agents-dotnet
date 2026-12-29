@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Incursa.OpenAI.Agents;
@@ -54,4 +55,70 @@ public sealed record AgentToolResult
 
     /// <summary>Builds a structured-result response with emitted run items.</summary>
     public static AgentToolResult FromStructured(JsonNode value, IReadOnlyList<AgentRunItem>? items) => new(null, value, items);
+
+    internal static AgentConversationItem ForReplay(AgentConversationItem item)
+    {
+        if (item.ItemType is not (AgentItemTypes.ToolOutput or AgentItemTypes.ApprovalRejected))
+        {
+            return item;
+        }
+
+        return item with { Text = Escape(item.Text), Data = CopyOutput(item.Data) };
+    }
+
+    private static JsonNode? CopyOutput(JsonNode? node)
+    {
+        if (node is JsonValue value && value.TryGetValue<string>(out var text))
+        {
+            return JsonValue.Create(Escape(text));
+        }
+
+        if (node is JsonArray array)
+        {
+            return new JsonArray(array.Select(CopyOutput).ToArray());
+        }
+
+        if (node is JsonObject obj)
+        {
+            var copy = new JsonObject();
+            foreach (var (key, child) in obj)
+            {
+                copy[key] = CopyOutput(child);
+            }
+
+            return copy;
+        }
+
+        return node?.DeepClone();
+    }
+
+    private static string? Escape(string? text)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+
+        StringBuilder? escaped = null;
+        int start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (!char.IsSurrogate(text[i]))
+            {
+                continue;
+            }
+
+            if (char.IsSurrogatePair(text, i))
+            {
+                i++;
+                continue;
+            }
+
+            escaped ??= new StringBuilder(text.Length);
+            escaped.Append(text, start, i - start).Append($"\\u{(int)text[i]:x4}");
+            start = i + 1;
+        }
+
+        return escaped?.Append(text, start, text.Length - start).ToString() ?? text;
+    }
 }

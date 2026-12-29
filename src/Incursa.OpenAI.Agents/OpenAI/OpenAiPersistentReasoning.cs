@@ -6,6 +6,7 @@ namespace Incursa.OpenAI.Agents;
 internal static class OpenAiPersistentReasoning
 {
     internal const string Expired = "reasoning_deadline_exceeded";
+    internal const string Unrecoverable = "unrecoverable_tool_invocation";
 
     internal static bool IsTiming(string type)
         => type is "reasoning_deadline" or "current_time_reminder" or "clock_call" or "clock_call_output" or "configuration_update";
@@ -59,6 +60,60 @@ internal static class OpenAiPersistentReasoning
                 throw new InvalidOperationException("Invalid persistent reasoning configuration update.");
             }
         }
+    }
+
+    internal static void ValidateCheckpoint<TContext>(AgentSession session, AgentRunState<TContext> state)
+    {
+        if (session.Version == 0)
+        {
+            return;
+        }
+
+        // A failed write may have saved either the entire admission or none of it.
+        bool matches = session.RenewalIndex == state.RenewalIndex
+            ? session.MatchesHistory(state.Conversation)
+            : session.RenewalIndex is null && state.RenewalIndex == session.Conversation.Count
+                && session.MatchesHistory(state.Conversation.Take(session.Conversation.Count).ToArray());
+        if (!matches || session.CheckpointReason != Expired || session.TurnsExecuted != state.TurnsExecuted
+            || session.CurrentAgentName != state.CurrentAgent.Name)
+        {
+            throw new InvalidOperationException("The renewal no longer matches the saved checkpoint.");
+        }
+    }
+
+    internal static async ValueTask<AgentTurnRequest<TContext>> PrepareRenewalAsync<TContext>(
+        AgentTurnRequest<TContext> request, int index, CancellationToken cancellationToken)
+    {
+        static bool IsRenewal(AgentConversationItem item)
+            => item.ItemType == "configuration_update" && JsonNode.DeepEquals(item.Data, Renewal());
+
+        var source = AgentSession.Snapshot(request.Conversation);
+        if ((uint)index >= source.Count || !IsRenewal(source[index]))
+        {
+            throw new InvalidOperationException("The saved reasoning renewal is missing.");
+        }
+
+        var options = request.Options!;
+        var updates = source.Where(IsRenewal).ToArray();
+        var originals = source.ToHashSet(ReferenceEqualityComparer.Instance);
+        var prepared = await OpenAiResponsesRequestMapper.PrepareConversationAsync(
+            request with { Conversation = source.AsReadOnly() }, options, cancellationToken).ConfigureAwait(false);
+        ValidateUpdates(prepared);
+        // A copied subset of identical updates cannot identify which deadline it renews.
+        var retained = prepared.ToHashSet(ReferenceEqualityComparer.Instance);
+        bool preserved = retained.Contains(source[index])
+            ? IsRenewal(source[index])
+            : prepared.Count(item => !originals.Contains(item) && IsRenewal(item)) == updates.Count(item => !retained.Contains(item));
+        if (!preserved)
+        {
+            throw new InvalidOperationException("Model input must preserve the fresh reasoning deadline renewal.");
+        }
+
+        return request with
+        {
+            Conversation = AgentSession.Snapshot(prepared),
+            Options = options with { ModelInputFilterAsync = null, HandoffHistoryMode = AgentHandoffHistoryMode.PreserveFullHistory },
+        };
     }
 
     internal static JsonObject Renewal() => new()

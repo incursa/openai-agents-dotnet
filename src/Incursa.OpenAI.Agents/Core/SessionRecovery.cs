@@ -18,7 +18,7 @@ public static class AgentSessionRecovery
     /// <returns>An <see cref="AgentRunState{TContext}"/> that represents this session state.</returns>
     public static AgentRunState<TContext> ToRunState<TContext>(this AgentSession session, Agent<TContext> currentAgent)
     {
-        if (session.PendingApprovals.Count > 0 && session.CurrentAgentName is string owner && owner != currentAgent.Name)
+        if (session.CurrentAgentName is string owner)
         {
             HashSet<Agent<TContext>> visited = [];
             Queue<Agent<TContext>> targets = new([currentAgent]);
@@ -33,8 +33,17 @@ public static class AgentSessionRecovery
                 }
             }
 
-            currentAgent = visited.SingleOrDefault(agent => agent.Name == owner)
-                ?? throw new InvalidOperationException("The agent owning the pending approval is unavailable.");
+            currentAgent = visited.Where(agent => agent.Name == owner).ToArray() switch
+            {
+                [var match] => match,
+                [] => throw new InvalidOperationException("The saved agent is unavailable."),
+                _ => throw new InvalidOperationException("Ambiguous handoff destination. Use unique agent names for persisted runs."),
+            };
+        }
+
+        if (session.PendingHandoff is { } transfer)
+        {
+            ResolveHandoff(currentAgent, transfer);
         }
 
         session = session.Clone();
@@ -56,12 +65,21 @@ public static class AgentSessionRecovery
             Usage = session.Usage,
             MaxTurns = session.MaxTurns,
             CheckpointReason = session.CheckpointReason,
+            RenewalIndex = session.RenewalIndex,
             GuardrailResults = session.GuardrailResults,
             PendingInput = session.PendingInput,
             PendingHandoff = session.PendingHandoff,
             RequiresHandoffInputGuardrails = session.RequiresHandoffInputGuardrails,
         };
     }
+
+    internal static AgentHandoff<TContext> ResolveHandoff<TContext>(Agent<TContext> agent, AgentConversationItem transfer)
+        => agent.Handoffs.Where(item => item.Name == transfer.Name && item.TargetAgent.Name == transfer.AgentName).ToArray() switch
+        {
+            [var match] => match,
+            [] => throw new InvalidOperationException("The requested handoff target is unavailable."),
+            _ => throw new InvalidOperationException("Ambiguous handoff destination. Use unique handoff and agent names."),
+        };
 
     /// <summary>
     /// Creates a resume request that indicates a previously blocked tool call was approved.

@@ -84,7 +84,7 @@ public sealed partial class AgentRunner
             Exception? failure = null;
             try
             {
-                await RunCoreAsync(request, turnExecutor, evt => channel.Writer.WriteAsync(evt, lifetime.Token), lifetime.Token).ConfigureAwait(false);
+                await RunCoreAsync(request, turnExecutor, evt => channel.Writer.WriteAsync(evt), lifetime.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -160,17 +160,26 @@ public sealed partial class AgentRunner
 
         Agent<TContext> currentAgent = state?.CurrentAgent ?? request.StartingAgent;
         string? checkpointReason = state?.CheckpointReason;
-        bool renew = state?.RenewReasoningDeadline == true;
-        if (renew || checkpointReason is not null)
+        int? renewalIndex = state?.RenewalIndex;
+        bool renew = state?.RenewReasoningDeadline == true && renewalIndex is null;
+        if (checkpointReason == OpenAiPersistentReasoning.Unrecoverable || session.CheckpointReason == OpenAiPersistentReasoning.Unrecoverable)
         {
-            if (turnExecutor is not OpenAiResponsesTurnExecutor<TContext> || !renew || !state!.HasRemainingTurns
+            throw new InvalidOperationException("This run is unrecoverable because a completed tool invocation has no replayable output.");
+        }
+
+        if (renew || renewalIndex is not null || checkpointReason is not null || session.CheckpointReason is not null)
+        {
+            if (turnExecutor is not OpenAiResponsesTurnExecutor<TContext> || (!renew && renewalIndex is null)
+                || state is null || !state.HasRemainingTurns || request.MaxTurns <= state.TurnsExecuted || options.PreviousResponseId is not null
                 || checkpointReason != OpenAiPersistentReasoning.Expired)
             {
                 throw new InvalidOperationException("Resume this checkpoint with a deadline renewal and remaining model turns.");
             }
 
             OpenAiPersistentReasoning.Validate(currentAgent, true);
+            OpenAiPersistentReasoning.ValidateCheckpoint(session, state);
         }
+
         List<AgentConversationItem> conversation = AgentSession.Snapshot(state?.Conversation ?? session.Conversation);
         List<AgentRunItem> items = [];
         List<GuardrailResult> checks = state?.GuardrailResults.Select(result => result.Snapshot()).ToList() ?? [];
@@ -179,9 +188,10 @@ public sealed partial class AgentRunner
         AgentConversationItem? transfer = state?.PendingHandoff;
         AgentUsage usage = state?.Usage.Snapshot() ?? new();
         int turns = state?.TurnsExecuted ?? 0;
+        bool lastTurnSaved = false;
         string? previousResponseId = OpenAiResponsesResponseMapper.NormalizeId(state?.LastResponseId ?? options.PreviousResponseId ?? session.LastResponseId);
         bool externalHistory = previousResponseId is not null;
-        bool afterHandoff = false;
+        bool afterHandoff = state?.Conversation.LastOrDefault()?.ItemType == AgentItemTypes.HandoffOccurred;
         string? userInput = request.UserInput;
         string? stage = null;
         var completedCalls = new Dictionary<string, AgentConversationItem>(StringComparer.Ordinal);
@@ -198,6 +208,7 @@ public sealed partial class AgentRunner
         {
             MaxTurns = request.MaxTurns,
             CheckpointReason = checkpointReason,
+            RenewalIndex = renewalIndex,
             PendingInput = staged.ToArray(),
             PendingHandoff = transfer is null ? null : transfer with { Data = transfer.Data?.DeepClone() },
             RequiresHandoffInputGuardrails = options.RunHandoffInputGuardrails,
@@ -220,12 +231,15 @@ public sealed partial class AgentRunner
             }
         }
 
-        async Task SaveAsync()
+        Task SaveAsync() => PersistAsync(cancellationToken);
+
+        async Task PersistAsync(CancellationToken saveToken)
         {
             int previousTrim = session.TrimmedItemCount;
             UpdateSession(session, conversation, currentAgent.Name, previousResponseId, turns, pending);
             session.MaxTurns = request.MaxTurns;
             session.CheckpointReason = checkpointReason;
+            session.RenewalIndex = renewalIndex;
             session.Usage = usage.Snapshot();
             session.GuardrailResults = checks.Select(check => check.Snapshot()).ToArray();
             session.PendingInput = staged.ToArray();
@@ -233,13 +247,13 @@ public sealed partial class AgentRunner
             session.RequiresHandoffInputGuardrails = options.RunHandoffInputGuardrails;
             try
             {
-                await (contextual?.SaveAsync(session, request.Context, cancellationToken)
-                    ?? sessionStore.SaveAsync(session, cancellationToken)).ConfigureAwait(false);
+                await (contextual?.SaveAsync(session, request.Context, saveToken)
+                    ?? sessionStore.SaveAsync(session, saveToken)).ConfigureAwait(false);
                 if (applying.Length > 0)
                 {
                     if (remote is not null)
                     {
-                        await remote.AcceptAsync(owner, cancellationToken).ConfigureAwait(false);
+                        await remote.AcceptAsync(owner, saveToken).ConfigureAwait(false);
                     }
 
                     applying = [];
@@ -272,24 +286,36 @@ public sealed partial class AgentRunner
                 transfer = null;
             }
 
-            await SaveAsync().ConfigureAwait(false);
+            if (!lastTurnSaved || status is not (AgentRunStatus.MaxTurnsExceeded or AgentRunStatus.Completed))
+            {
+                await SaveAsync().ConfigureAwait(false);
+            }
+
             if (status == AgentRunStatus.Completed && options.Compaction is not null && options.ModelInputFilterAsync is null
                 && options.HandoffHistoryMode == AgentHandoffHistoryMode.PreserveFullHistory)
             {
                 // Compact only the acknowledged, retained snapshot. The version check protects concurrent appends.
-                var retained = await (contextual?.LoadAsync(sessionKey, request.Context, cancellationToken)
-                    ?? sessionStore.LoadAsync(sessionKey, cancellationToken)).ConfigureAwait(false);
+                ValueTask<AgentSession?> ReloadAsync() => contextual?.LoadAsync(sessionKey, request.Context, cancellationToken)
+                    ?? sessionStore.LoadAsync(sessionKey, cancellationToken);
+                var retained = await ReloadAsync().ConfigureAwait(false);
                 if (retained is not null && retained.Version == session.Version)
                 {
-                    var replacement = await options.Compaction.PrepareAsync(retained, true, options.ReasoningItemIdPolicy, cancellationToken).ConfigureAwait(false);
+                    var (replacement, billed, surviving) = await options.Compaction.PrepareAsync(retained, true, options.ReasoningItemIdPolicy,
+                        ReloadAsync, cancellationToken).ConfigureAwait(false);
+                    usage = usage.Add(billed);
                     if (replacement is not null)
                     {
-                        usage = usage.Add(replacement.Usage);
                         replacement.Usage = usage.Snapshot();
                         await (contextual?.SaveAsync(replacement, request.Context, cancellationToken)
                             ?? sessionStore.SaveAsync(replacement, cancellationToken)).ConfigureAwait(false);
                         previousResponseId = null;
                         conversation = AgentSession.Snapshot(replacement.Conversation);
+                    }
+                    else if (surviving is not null)
+                    {
+                        // A stale response chain or run state could reintroduce expired input on resume.
+                        previousResponseId = null;
+                        conversation = AgentSession.Snapshot(surviving);
                     }
                 }
             }
@@ -346,10 +372,9 @@ public sealed partial class AgentRunner
                 return;
             }
 
-            var handoff = currentAgent.Handoffs.SingleOrDefault(item => item.Name == transfer.Name && item.TargetAgent.Name == transfer.AgentName)
-                ?? throw new InvalidOperationException("The requested handoff target is unavailable.");
+            var handoff = AgentSessionRecovery.ResolveHandoff(currentAgent, transfer);
             var source = currentAgent;
-            currentAgent = await ProcessHandoffAsync(source, request.Context, sessionKey, conversation, items,
+            currentAgent = await ProcessHandoffAsync(source, request.Context, sessionKey, conversation, items, handoff,
                 new AgentHandoffRequest<TContext>(handoff.Name, handoff.TargetAgent, transfer.Data, transfer.Text) { CallId = transfer.ToolCallId },
                 turns, emitAsync, cancellationToken).ConfigureAwait(false);
             transfer = null;
@@ -388,6 +413,11 @@ public sealed partial class AgentRunner
                 staged.Add(userInput);
             }
 
+            if (transfer is not null)
+            {
+                AgentSessionRecovery.ResolveHandoff(currentAgent, transfer);
+            }
+
             if (pending.Count > 0)
             {
                 ValidateApprovals(session, currentAgent, pending, conversation);
@@ -418,7 +448,7 @@ public sealed partial class AgentRunner
                     try
                     {
                         blocked = await ProcessToolCallsAsync(currentAgent, request.Context, session, conversation, items, checks, pending,
-                            calls, request.ApprovalResponses, options, SaveAsync, emitAsync, cancellationToken).ConfigureAwait(false);
+                            calls, request.ApprovalResponses, options, PersistAsync, emitAsync, cancellationToken).ConfigureAwait(false);
                     }
                     catch (Exception error)
                     {
@@ -451,16 +481,18 @@ public sealed partial class AgentRunner
                     : options.InputQueue?.Drain() ?? [];
                 staged.AddRange(applying);
 
-                if (renew || staged.Count > 0)
+                bool addingInput = renew || staged.Count > 0;
+                if (addingInput)
                 {
+                    int inputStart = conversation.Count;
                     if (renew)
                     {
+                        renewalIndex = inputStart;
                         await AppendItemAsync(new AgentRunItem("configuration_update", "system", currentAgent.Name)
                         {
                             Data = OpenAiPersistentReasoning.Renewal(),
                         }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
                         renew = false;
-                        checkpointReason = null;
                     }
 
                     foreach (string message in staged)
@@ -471,17 +503,39 @@ public sealed partial class AgentRunner
 
                     userInput = staged.LastOrDefault();
                     staged.Clear();
-                    if (await CheckInputAsync(false, conversation).ConfigureAwait(false) is string stopped)
+                    var checkedInput = renewalIndex is null ? conversation : conversation.GetRange(inputStart, conversation.Count - inputStart);
+                    if (await CheckInputAsync(false, checkedInput).ConfigureAwait(false) is string stopped)
                     {
+                        if (renewalIndex is not null)
+                        {
+                            conversation.RemoveRange(inputStart, conversation.Count - inputStart);
+                            renewalIndex = session.RenewalIndex;
+                        }
+
                         return await FinishAsync(AgentRunStatus.GuardrailTriggered, blocked: stopped).ConfigureAwait(false);
                     }
-
-                    await SaveAsync().ConfigureAwait(false);
                 }
 
                 ValidateOutputHistory();
                 AgentTurnRequest<TContext> turnRequest = new(currentAgent, request.Context, sessionKey, turns + 1,
                     conversation.AsReadOnly(), userInput, previousResponseId, options);
+                if (renewalIndex is int update)
+                {
+                    // Persistent reasoning always replays local history, including after steering.
+                    previousResponseId = null;
+                    turnRequest = turnRequest with { PreviousResponseId = null };
+                    turnRequest = await OpenAiPersistentReasoning.PrepareRenewalAsync(turnRequest, update, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (addingInput || (renewalIndex is not null && session.RenewalIndex is null))
+                {
+                    await SaveAsync().ConfigureAwait(false);
+                    if (renewalIndex is null)
+                    {
+                        turnRequest = turnRequest with { Conversation = conversation.AsReadOnly(), PreviousResponseId = previousResponseId };
+                    }
+                }
+
                 if (afterHandoff && options.RunHandoffInputGuardrails && currentAgent.InputGuardrails.Count > 0)
                 {
                     if (externalHistory || currentAgent.ModelSettings.ContainsKey("conversation"))
@@ -503,6 +557,7 @@ public sealed partial class AgentRunner
                 }
 
                 afterHandoff = false;
+                lastTurnSaved = false;
                 turns++;
                 Stopwatch turnStart = Stopwatch.StartNew();
                 bool streaming = emitAsync is not null && turnExecutor is IStreamingAgentTurnExecutor<TContext>;
@@ -553,6 +608,10 @@ public sealed partial class AgentRunner
                         if (dispatched)
                         {
                             usage = usage.Add(new AgentUsage { Requests = 1 });
+                            if (renewalIndex is not null)
+                            {
+                                await SaveAsync().ConfigureAwait(false);
+                            }
                         }
                         else
                         {
@@ -573,6 +632,9 @@ public sealed partial class AgentRunner
                 }
 
                 stage = null;
+                bool renewedTurn = renewalIndex is not null;
+                renewalIndex = null;
+                checkpointReason = null;
                 currentAgent = turnResponse.EffectiveAgent ?? currentAgent;
                 usage = usage.Add(turnResponse.Usage);
                 string? priorId = previousResponseId;
@@ -631,10 +693,21 @@ public sealed partial class AgentRunner
                         Text = output.Text,
                         Data = output.StructuredValue,
                     }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                    if (renewedTurn && remote is not null && turns < request.MaxTurns)
+                    {
+                        // Preserve the verified answer even if the following queue read fails.
+                        await SaveAsync().ConfigureAwait(false);
+                        lastTurnSaved = true;
+                    }
+
                     if (turns < request.MaxTurns && (options.InputQueue?.PendingInput.Count > 0
                         || (remote is not null && (await remote.InspectAsync(cancellationToken).ConfigureAwait(false)).Pending.Count > 0)))
                     {
-                        await SaveAsync().ConfigureAwait(false);
+                        if (!lastTurnSaved)
+                        {
+                            await SaveAsync().ConfigureAwait(false);
+                        }
+
                         continue;
                     }
 
@@ -667,27 +740,32 @@ public sealed partial class AgentRunner
                 {
                     var fresh = SelectNewCalls(currentAgent, turnResponse.ToolCalls, completedCalls);
                     int before = conversation.Count;
+                    void TrackPublication(bool published)
+                        => checkpointReason = published ? null : OpenAiPersistentReasoning.Unrecoverable;
+
                     string? blocked;
                     try
                     {
                         blocked = await ProcessToolCallsAsync(currentAgent, request.Context, session, conversation, items, checks, pending,
-                            fresh, null, options, SaveAsync, emitAsync is null ? null :
+                            fresh, null, options, PersistAsync, emitAsync is null ? null :
                                 evt => evt.Item is { ItemType: AgentItemTypes.ToolCall, ToolCallId: string id } && emittedCalls.Contains(id)
-                                    ? ValueTask.CompletedTask : emitAsync(evt), cancellationToken).ConfigureAwait(false);
+                                    ? ValueTask.CompletedTask : emitAsync(evt), cancellationToken,
+                            renewedTurn ? TrackPublication : null).ConfigureAwait(false);
                     }
-                    catch (Exception error) when (error is not OperationCanceledException)
+                    catch (Exception error)
                     {
                         // A later invocation can fail after an earlier sibling committed its output.
                         int last = conversation.FindLastIndex(item => item.ItemType == AgentItemTypes.ToolOutput);
-                        if (last >= before)
+                        if (last >= before || checkpointReason == OpenAiPersistentReasoning.Unrecoverable)
                         {
+                            last = Math.Max(last, before - 1);
                             conversation.RemoveRange(last + 1, conversation.Count - last - 1);
                             transfer = null;
                             previousResponseId = priorId;
                             pending.RemoveAll(call => !conversation.Any(item => item.ToolCallId == call.ToolCallId));
                             try
                             {
-                                await SaveAsync().ConfigureAwait(false);
+                                await PersistAsync(CancellationToken.None).ConfigureAwait(false);
                             }
                             catch (Exception saveError)
                             {
@@ -705,6 +783,12 @@ public sealed partial class AgentRunner
 
                     if (blocked is not null)
                     {
+                        if (checkpointReason == OpenAiPersistentReasoning.Unrecoverable)
+                        {
+                            previousResponseId = priorId;
+                            conversation = AgentSession.PruneOrphans(conversation);
+                        }
+
                         return await FinishAsync(AgentRunStatus.GuardrailTriggered, blocked: blocked).ConfigureAwait(false);
                     }
 
@@ -718,12 +802,28 @@ public sealed partial class AgentRunner
                     throw new InvalidOperationException($"Turn {turns} for agent '{currentAgent.Name}' produced neither a final output nor actionable tool calls/handoffs.");
                 }
 
-                await ApplyTransferAsync().ConfigureAwait(false);
-                await SaveAsync().ConfigureAwait(false);
+                try
+                {
+                    await ApplyTransferAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (turnResponse.ToolCalls.Count > 0)
+                {
+                    // A handoff filter may already have replaced or removed the tool results.
+                    conversation = AgentSession.PruneOrphans(conversation);
+                    transfer = null;
+                    previousResponseId = priorId;
+                    await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+
+                await PersistAsync(turnResponse.ToolCalls.Count > 0 ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+                lastTurnSaved = true;
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             if (options.MaxTurnsHandlerAsync is not null && await options.MaxTurnsHandlerAsync(Snapshot(), cancellationToken).ConfigureAwait(false) is { } fallback)
             {
+                lastTurnSaved = false;
                 stage = "output_guardrail";
                 string? blocked = await RunOutputGuardrailsAsync(currentAgent, request.Context, sessionKey, fallback, conversation, items,
                     options, checks, emitAsync, cancellationToken).ConfigureAwait(false);
