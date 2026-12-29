@@ -468,7 +468,7 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
                 await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.RetryScheduled, null, "Transient MCP transport failure.", cancellationToken).ConfigureAwait(false);
                 await Task.Delay(RetryDelay(attempt), cancellationToken).ConfigureAwait(false);
             }
-            catch (HttpRequestException) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested && error is HttpRequestException or IOException)
             {
                 McpTransportException transportException = new(
                     ServerLabel,
@@ -478,7 +478,7 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
                 await ObserveAsync(method, toolName, attempt, start, McpCallOutcome.TransportFailure, null, transportException.Message, cancellationToken).ConfigureAwait(false);
                 throw transportException;
             }
-            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 McpTransportException transportException = new(
                     ServerLabel,
@@ -549,8 +549,7 @@ public sealed class StreamableHttpMcpClient : IStreamableMcpClient
         }
 
         // Retry policy currently covers transient transport failures and caller-side cancellation-independent timeouts.
-        return exception is HttpRequestException
-            || exception is TaskCanceledException;
+        return exception is HttpRequestException or IOException or OperationCanceledException;
     }
 
     private static bool IsRetryableStatusCode(HttpStatusCode statusCode)

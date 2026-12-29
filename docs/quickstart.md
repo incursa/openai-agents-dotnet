@@ -114,6 +114,16 @@ sealed class SampleResponsesClient : IOpenAiResponsesClient
 }
 ```
 
+## Corrections and recovery
+
+Put corrections the model must see on its first request in the [initial input](../src/Incursa.OpenAI.Agents/Core/Conversation.cs). To move all queued messages into that input, call [`TakePendingInput()`](../src/Incursa.OpenAI.Agents/Core/AgentRunInputQueue.cs) before starting the run and append each message once. Reading the pending list leaves those messages queued.
+
+During a run, [`Steer()`](../src/Incursa.OpenAI.Agents/Core/AgentRunInputQueue.cs) can interrupt a replay-safe model request. An interrupted request still counts toward the turn limit once dispatched. A running tool finishes before the correction is applied.
+
+Give each agent a unique name when saving runs. [Session recovery](../src/Incursa.OpenAI.Agents/Core/SessionRecovery.cs) uses the saved destination after a handoff, even if a history filter removed the transfer. It rejects ambiguous destinations.
+
+After a reasoning deadline expires, call [`RenewDeadline()`](../src/Incursa.OpenAI.Agents/Core/Conversation.cs) on the paused state before adding follow-up messages. Keep the fresh update in any model input filter. If several updates look identical and you keep just the newest, return the original item so the runner can identify it.
+
 ## Next steps
 
 - Continue with the full DI flow in [Extensions and hosting](extensions.md).

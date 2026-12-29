@@ -1,3 +1,6 @@
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
 namespace Incursa.OpenAI.Agents;
 
 /// <summary>Represents persisted state for a running conversation session.</summary>
@@ -8,6 +11,10 @@ public sealed class AgentSession
 
     /// <summary>Reason for a provider pause.</summary>
     public string? CheckpointReason { get; set; }
+
+    // The admitted update may be identical to updates from earlier expired windows.
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal int? RenewalIndex { get; set; }
 
     /// <summary>Guardrail evaluations completed through this checkpoint.</summary>
     public IReadOnlyList<GuardrailResult> GuardrailResults { get; set; } = [];
@@ -64,6 +71,7 @@ public sealed class AgentSession
         SessionKey = SessionKey,
         MaxTurns = MaxTurns,
         CheckpointReason = CheckpointReason,
+        RenewalIndex = RenewalIndex,
         Conversation = Snapshot(Conversation),
         Usage = Usage.Snapshot(),
         GuardrailResults = GuardrailResults.Select(result => result.Snapshot()).ToArray(),
@@ -83,6 +91,11 @@ public sealed class AgentSession
 
     internal static List<AgentConversationItem> Snapshot(IEnumerable<AgentConversationItem> items)
         => items.Where(item => item is not null).Select(item => item with { Data = item.Data?.DeepClone() }).ToList();
+
+    internal bool MatchesHistory(IReadOnlyList<AgentConversationItem> expected)
+        => Conversation.Count == expected.Count && Conversation.Zip(expected).All(pair =>
+            pair.First with { Data = pair.Second.Data } == pair.Second
+            && JsonNode.DeepEquals(pair.First.Data, pair.Second.Data));
 
     internal bool HasPendingWork()
     {

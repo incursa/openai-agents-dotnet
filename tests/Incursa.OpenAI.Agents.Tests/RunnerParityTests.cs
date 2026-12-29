@@ -5,6 +5,175 @@ namespace Incursa.OpenAI.Agents.Tests;
 /// <summary>Regression coverage for resumable turns and guardrails.</summary>
 public sealed class RunnerParityTests
 {
+    /// <summary>Recover the destination even when the transfer history is absent.</summary>
+    /// <intent>Use the saved owner across reordered or cyclic graphs.</intent>
+    /// <scenario>LIB-EXEC-HANDOFF-001</scenario>
+    /// <behavior>Repeated references resolve once and distinct same-name destinations fail closed.</behavior>
+    [Fact]
+    public void RestoreCompletedHandoff()
+    {
+        var target = new Agent<int> { Name = "target" };
+        List<AgentHandoff<int>> routes = [new() { Name = "send", TargetAgent = target }];
+        var root = new Agent<int> { Name = "root", Handoffs = routes };
+        routes.Insert(0, new() { Name = "again", TargetAgent = root });
+        routes.Add(new() { Name = "other", TargetAgent = target });
+        var session = new AgentSession { SessionKey = "route", CurrentAgentName = "target", TurnsExecuted = 1 };
+        Assert.Same(target, session.ToRunState(root).CurrentAgent);
+        routes.Insert(0, new() { Name = "send", TargetAgent = new() { Name = "target" } });
+        Assert.Contains("Ambiguous", Assert.Throws<InvalidOperationException>(() => session.ToRunState(root)).Message);
+        session.CurrentAgentName = "root";
+        session.PendingHandoff = new(AgentItemTypes.HandoffRequested, "assistant", "target") { Name = "send" };
+        Assert.Contains("Ambiguous", Assert.Throws<InvalidOperationException>(() => session.ToRunState(root)).Message);
+    }
+
+    /// <summary>Retain exactly one complete tool turn at the model limit.</summary>
+    /// <intent>Resume without dispatching an already executed call.</intent>
+    /// <scenario>LIB-EXEC-MAXTURNS-001</scenario>
+    /// <behavior>Both execution modes persist the pair once and keep it available to the next turn.</behavior>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ToolAtLimit(bool stream)
+    {
+        List<string> executed = [];
+        var agent = new Agent<int> { Name = "test", Tools = [Tool(executed, false)] };
+        var store = new InMemoryAgentSessionStore();
+        var runner = new AgentRunner(store);
+        var model = new Model((_, _) => new() { ToolCalls = [new("a", "read")] }, (_, _) => Final("done"));
+        var request = new AgentRunRequest<int>(agent, 0) { MaxTurns = 1, SessionKey = "limit" };
+        if (stream)
+        {
+            await foreach (var _ in runner.RunStreamingAsync(request, model))
+            {
+            }
+        }
+        else
+        {
+            Assert.Equal(AgentRunStatus.MaxTurnsExceeded, (await runner.RunAsync(request, model)).Status);
+        }
+
+        var saved = (await store.LoadAsync("limit"))!;
+        Assert.Equal(1, saved.Version);
+        Assert.Equal([AgentItemTypes.ToolCall, AgentItemTypes.ToolOutput], saved.Conversation.Select(item => item.ItemType));
+        var done = await runner.RunAsync(AgentRunRequest<int>.FromState(saved.ToRunState(agent), 0, null, 2), model);
+        Assert.Equal("done", done.FinalOutput?.Text);
+        Assert.Equal(["a"], executed);
+    }
+
+    /// <summary>A cancelled stream keeps the result of a finished sibling.</summary>
+    /// <intent>Exclude the interrupted invocation from replay.</intent>
+    /// <scenario>LIB-EXEC-STREAM-001</scenario>
+    /// <behavior>Disposal waits for the completed call and its output to be saved together.</behavior>
+    [Fact]
+    public async Task CancelDuringSecondTool()
+    {
+        var store = new InMemoryAgentSessionStore();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var agent = new Agent<int>
+        {
+            Name = "test",
+            Tools = [Tool([], false), new AgentTool<int>
+            {
+                Name = "stop",
+                ExecuteAsync = (_, token) =>
+                {
+                    stop.Cancel();
+                    throw new OperationCanceledException(token);
+                },
+            }],
+        };
+        var request = AgentRunRequest<int>.FromUserInput(agent, "start", 0, "cancel");
+        var model = new Model((_, _) => new() { ResponseId = "partial", ToolCalls = [new("a", "read"), new("b", "stop")] });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in new AgentRunner(store).RunStreamingAsync(request, model, stop.Token))
+            {
+            }
+        });
+        var saved = (await store.LoadAsync("cancel"))!;
+        Assert.Null(saved.LastResponseId);
+        Assert.Equal([null, "a", "a"], saved.Conversation.Select(item => item.ToolCallId));
+        Assert.Equal("ok", saved.Conversation.Last().Text);
+    }
+
+    /// <summary>Cancellation during a handoff respects the destination history filter.</summary>
+    /// <intent>Do not restore discarded tool results from earlier run items.</intent>
+    /// <scenario>LIB-EXEC-STREAM-001</scenario>
+    /// <behavior>Only the filtered pair survives and the interrupted transfer stays out of replay.</behavior>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelAfterHandoffFilter(bool keep)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var target = new Agent<int> { Name = "target" };
+        var agent = new Agent<int>
+        {
+            Name = "source",
+            Tools = [Tool([], false)],
+            Handoffs = [new AgentHandoff<int>
+            {
+                Name = "send",
+                TargetAgent = target,
+                HistoryTransformerAsync = (ctx, _) =>
+                {
+                    stop.Cancel();
+                    return ValueTask.FromResult<IReadOnlyList<AgentConversationItem>>(ctx.Conversation
+                        .Where(item => keep || item.ToolCallId != "a")
+                        .Select(item => item.ItemType == AgentItemTypes.ToolOutput ? item with { Text = "filtered" } : item).ToArray());
+                },
+            }],
+        };
+        var store = new InMemoryAgentSessionStore();
+        var request = AgentRunRequest<int>.FromUserInput(agent, "start", 0, "filter");
+        var model = new Model((_, _) => new()
+        {
+            ToolCalls = [new("a", "read")],
+            Handoffs = [new("send", target) { CallId = "handoff" }],
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in new AgentRunner(store).RunStreamingAsync(request, model, stop.Token))
+            {
+            }
+        });
+        var saved = (await store.LoadAsync("filter"))!;
+        Assert.Null(saved.PendingHandoff);
+        Assert.Equal(keep ? 3 : 1, saved.Conversation.Count);
+        Assert.Equal(keep ? "filtered" : "start", saved.Conversation.Last().Text);
+    }
+
+    /// <summary>Tool output retains the original result while replay stays UTF-8 safe.</summary>
+    /// <intent>Preserve valid pairs and escape isolated high and low surrogates.</intent>
+    /// <scenario>LIB-EXEC-TOOLS-001</scenario>
+    /// <behavior>Text and structured filenames survive storage and request serialization.</behavior>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ToolOutputEncoding(bool structured)
+    {
+        const string raw = "a\ud800-\udc80-\U0001f642";
+        const string safe = "a\\ud800-\\udc80-\U0001f642";
+        var parts = new JsonArray(new JsonObject { ["text"] = raw, ["filename"] = raw });
+        var result = structured ? AgentToolResult.FromStructured(parts) : AgentToolResult.FromText(raw);
+        var store = new InMemoryAgentSessionStore();
+        var agent = new Agent<int>
+        {
+            Name = "test",
+            Tools = [new AgentTool<int> { Name = "read", ExecuteAsync = (_, _) => ValueTask.FromResult(result) }],
+        };
+        var model = new Model((_, _) => new() { ToolCalls = [new("a", "read")] }, (_, _) => Final("done"));
+        var run = await new AgentRunner(store).RunAsync(new AgentRunRequest<int>(agent, 0), model);
+        var original = Assert.Single(run.Items, item => item.ItemType == AgentItemTypes.ToolOutput);
+        Assert.Equal(raw, original.Text ?? original.Data![0]!["text"]!.GetValue<string>());
+        var saved = (await store.LoadAsync(run.SessionKey))!;
+        var output = Assert.Single(saved.Conversation, item => item.ItemType == AgentItemTypes.ToolOutput);
+        Assert.Equal(safe, output.Text ?? output.Data![0]!["filename"]!.GetValue<string>());
+        var wire = OpenAiSdkSerialization.ToJsonObject(OpenAiResponsesRequestMapper.MapInput(saved.Conversation, ReasoningItemIdPolicy.Preserve)[1]);
+        var text = wire["output"]!.GetValue<string>();
+        Assert.Equal(safe, structured ? JsonNode.Parse(text)![0]!["text"]!.GetValue<string>() : text);
+    }
+
     /// <summary>Partial approvals retain unresolved siblings and deferred handoffs.</summary>
     /// <intent>Keep completed tool effects out of subsequent approval batches.</intent>
     /// <scenario>LIB-EXEC-APPROVAL-001</scenario>
@@ -496,6 +665,82 @@ public sealed class RunnerParityTests
         }
     }
 
+    /// <summary>Expiration can change the visible history during the provider request.</summary>
+    /// <intent>Recheck the selected items even if the version is unchanged.</intent>
+    /// <scenario>LIB-EXEC-SESSION-001</scenario>
+    /// <behavior>Manual and automatic compaction retain the surviving history and report billed usage.</behavior>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExpiryDuringCompaction(bool automatic)
+    {
+        var store = new VisibleHistory();
+        using var client = new HttpClient(new CompactHandler { OnRequest = () => store.Session.Conversation.RemoveAt(0) })
+        {
+            BaseAddress = new Uri("https://example.test/"),
+        };
+        var compact = new OpenAiResponsesCompaction(client) { Threshold = 1 };
+        AgentUsage usage;
+        if (automatic)
+        {
+            var request = new AgentRunRequest<int>(new() { Name = "test" }, 0) { SessionKey = "ttl", Options = new() { Compaction = compact } };
+            var result = await new AgentRunner(store).RunAsync(request, new Model((_, _) => Final("visible")));
+            Assert.Equal("visible", Assert.Single(result.State!.Conversation).Text);
+            usage = result.Usage;
+        }
+        else
+        {
+            store.Session.Conversation.Add(new(AgentItemTypes.FinalOutput, "assistant", "test") { Text = "visible" });
+            usage = await compact.CompactAsync(store, "ttl", default);
+        }
+
+        Assert.Equal(5, usage.TotalTokens);
+        Assert.Equal("visible", Assert.Single(store.Session.Conversation).Text);
+        Assert.Equal(automatic ? 2 : 1, store.Session.Version);
+    }
+
+    private sealed class VisibleHistory : IAgentSessionStore
+    {
+        public AgentSession Session { get; private set; } = new()
+        {
+            SessionKey = "ttl",
+            Version = 1,
+            Conversation = [new(AgentItemTypes.UserInput, "user", "test") { Text = "expires" }],
+        };
+
+        public ValueTask<AgentSession?> LoadAsync(string sessionKey, CancellationToken cancellationToken)
+            => ValueTask.FromResult<AgentSession?>(Session.Clone());
+
+        public ValueTask SaveAsync(AgentSession session, CancellationToken cancellationToken)
+        {
+            session.Version++;
+            Session = session.Clone();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>Repeated compaction keeps the prior marker in the request.</summary>
+    /// <intent>Account for a billed response even when its output cannot be processed.</intent>
+    /// <scenario>LIB-EXEC-SESSION-001</scenario>
+    /// <behavior>Failed replacement preserves the latest answer and reports usage once.</behavior>
+    [Fact]
+    public async Task RepeatedCompactionFailure()
+    {
+        var store = new InMemoryAgentSessionStore();
+        var handler = new CompactHandler { FailSecond = true };
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        var compact = new OpenAiResponsesCompaction(client) { Threshold = 1 };
+        var runner = new AgentRunner(store);
+        var request = new AgentRunRequest<int>(new() { Name = "test" }, 0) { SessionKey = "repeat", Options = new() { Compaction = compact } };
+        await runner.RunAsync(request, new Model((_, _) => Final("first")));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(request,
+            new Model((_, _) => Final("second") with { Usage = new AgentUsage { TotalTokens = 7, Requests = 1 } })));
+        Assert.Equal(2, handler.Count);
+        Assert.Equal(12, AgentRunFailure.GetUsage(error)!.TotalTokens);
+        Assert.Equal(2, AgentRunFailure.GetUsage(error)!.Requests);
+        Assert.Equal("second", (await store.LoadAsync("repeat"))!.Conversation.Last().Text);
+    }
+
     /// <summary>Automatic compaction works on retained items and records usage.</summary>
     /// <intent>Protect bounded storage and account for billed compact requests.</intent>
     /// <scenario>LIB-EXEC-SESSION-001</scenario>
@@ -557,12 +802,25 @@ public sealed class RunnerParityTests
     private sealed class CompactHandler : HttpMessageHandler
     {
         public int Count { get; private set; }
+        public Action? OnRequest { get; init; }
+        public bool FailSecond { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Count++;
             var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
-            Assert.Single(body["input"]!.AsArray());
+            OnRequest?.Invoke();
+            if (FailSecond && Count == 2)
+            {
+                Assert.Equal("opaque", body["input"]![0]!["encrypted_content"]!.ToString());
+                Assert.Equal(2, body["input"]!.AsArray().Count);
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"output":[],"usage":{"total_tokens":5}}"""),
+                };
+            }
+
+            Assert.Equal(OnRequest is null ? 1 : 2, body["input"]!.AsArray().Count);
             Assert.DoesNotContain("old", body.ToJsonString());
             Assert.Equal("gpt-6-luna", body["model"]?.ToString());
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)

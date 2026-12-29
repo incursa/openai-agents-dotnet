@@ -114,14 +114,12 @@ public sealed partial class AgentRunner
         string sessionKey,
         List<AgentConversationItem> conversation,
         List<AgentRunItem> items,
+        AgentHandoff<TContext> handoff,
         AgentHandoffRequest<TContext> request,
         int turns,
         Func<AgentStreamEvent, ValueTask>? emitAsync,
         CancellationToken cancellationToken)
     {
-        AgentHandoff<TContext> handoff = currentAgent.Handoffs.FirstOrDefault(item => string.Equals(item.Name, request.HandoffName, StringComparison.Ordinal))
-            ?? throw new InvalidOperationException($"Handoff '{request.HandoffName}' was requested but not found on agent '{currentAgent.Name}'.");
-
         await AppendItemAsync(
             new AgentRunItem(AgentItemTypes.HandoffRequested, "assistant", currentAgent.Name, handoff.Name, request.Reason, request.CallId, request.Arguments, null, DateTimeOffset.UtcNow),
             conversation,
@@ -191,9 +189,10 @@ public sealed partial class AgentRunner
         IReadOnlyList<AgentToolCall<TContext>> calls,
         IReadOnlyList<AgentApprovalResponse>? decisions,
         AgentRunOptions<TContext> options,
-        Func<Task> checkpoint,
+        Func<CancellationToken, Task> checkpoint,
         Func<AgentStreamEvent, ValueTask>? emitAsync,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<bool>? trackPublication = null)
     {
         string sessionKey = session.SessionKey;
         var responses = decisions?.ToDictionary(item => item.ToolCallId, StringComparer.Ordinal);
@@ -252,7 +251,7 @@ public sealed partial class AgentRunner
                         ToolOrigin = call.ToolOrigin,
                     }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
                     pending.Remove(original!);
-                    await checkpoint().ConfigureAwait(false);
+                    await checkpoint(cancellationToken).ConfigureAwait(false);
                 }
 
                 continue;
@@ -265,7 +264,7 @@ public sealed partial class AgentRunner
                 await AppendItemAsync(new AgentRunItem(AgentItemTypes.ApprovalRejected, "system", agent.Name, call.ToolName, rejection, call.CallId, null, null, DateTimeOffset.UtcNow, call.ToolOrigin),
                     conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
                 pending.Remove(original!);
-                await checkpoint().ConfigureAwait(false);
+                await checkpoint(cancellationToken).ConfigureAwait(false);
                 await ObserveAsync(new AgentRuntimeObservation(AgentRuntimeEventNames.ApprovalRejected, sessionKey, agent.Name)
                 {
                     TurnNumber = session.TurnsExecuted,
@@ -286,7 +285,7 @@ public sealed partial class AgentRunner
                     await AppendItemAsync(new AgentRunItem(AgentItemTypes.ToolOutput, "tool", agent.Name, call.ToolName, missing, call.CallId, null, null, DateTimeOffset.UtcNow, call.ToolOrigin),
                         conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
                     pending.Remove(original!);
-                    await checkpoint().ConfigureAwait(false);
+                    await checkpoint(cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -324,7 +323,7 @@ public sealed partial class AgentRunner
                 int index = pending.IndexOf(original);
                 original = original with { InvocationStarted = true };
                 pending[index] = original;
-                await checkpoint().ConfigureAwait(false);
+                await checkpoint(cancellationToken).ConfigureAwait(false);
                 await ObserveAsync(new AgentRuntimeObservation(AgentRuntimeEventNames.ApprovalResumed, sessionKey, agent.Name)
                 {
                     TurnNumber = session.TurnsExecuted,
@@ -378,6 +377,7 @@ public sealed partial class AgentRunner
                     "tool_exception", "function", call.ToolName, call.CallId, "An error occurred while running the tool.", origin) { Error = ex }));
             }
 
+            trackPublication?.Invoke(false);
             if (configured?.OutputSchema is { } schema)
             {
                 if (!AgentSchema.Matches(result.StructuredValue, schema))
@@ -395,16 +395,17 @@ public sealed partial class AgentRunner
             }
 
             await AppendItemAsync(new AgentRunItem(AgentItemTypes.ToolOutput, "tool", agent.Name, call.ToolName, result.Text, call.CallId, result.StructuredValue, null, DateTimeOffset.UtcNow, origin),
-                conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                conversation, items, emitAsync, CancellationToken.None).ConfigureAwait(false);
+            trackPublication?.Invoke(true);
             foreach (AgentRunItem item in result.Items ?? [])
             {
-                await AppendItemAsync(item with { ToolOrigin = item.ToolOrigin ?? origin }, conversation, items, emitAsync, cancellationToken).ConfigureAwait(false);
+                await AppendItemAsync(item with { ToolOrigin = item.ToolOrigin ?? origin }, conversation, items, emitAsync, CancellationToken.None).ConfigureAwait(false);
             }
 
             if (original is not null)
             {
                 pending.Remove(original);
-                await checkpoint().ConfigureAwait(false);
+                await checkpoint(CancellationToken.None).ConfigureAwait(false);
             }
         }
 

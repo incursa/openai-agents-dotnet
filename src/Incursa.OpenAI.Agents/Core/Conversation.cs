@@ -372,7 +372,7 @@ public sealed record AgentRunItem
 
     /// <summary>Converts this run item to a conversation item.</summary>
     public AgentConversationItem ToConversationItem()
-        => new(ItemType, Role, AgentName, Name, Text, ToolCallId, Data, Status, TimestampUtc, ToolOrigin);
+        => AgentToolResult.ForReplay(new(ItemType, Role, AgentName, Name, Text, ToolCallId, Data, Status, TimestampUtc, ToolOrigin));
 }
 
 /// <summary>
@@ -777,6 +777,9 @@ public sealed record AgentRunState<TContext>
 
     /// <summary>Whether a deadline renewal is staged for the next model call.</summary>
     public bool RenewReasoningDeadline { get; init; }
+
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal int? RenewalIndex { get; init; }
 
     /// <summary>Request a fresh reasoning window without resetting the turn budget.</summary>
     public AgentRunState<TContext> RenewDeadline()

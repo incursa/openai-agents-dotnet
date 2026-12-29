@@ -37,13 +37,13 @@ public sealed class OpenAiResponsesCompaction
             return new AgentUsage();
         }
 
-        var replacement = await PrepareAsync(session, false, ReasoningItemIdPolicy.Preserve, cancellationToken).ConfigureAwait(false);
+        var (replacement, compactionUsage, _) = await PrepareAsync(session, false, ReasoningItemIdPolicy.Preserve,
+            () => store.LoadAsync(sessionKey, cancellationToken), cancellationToken).ConfigureAwait(false);
         if (replacement is null)
         {
-            return new AgentUsage();
+            return compactionUsage;
         }
 
-        var compactionUsage = replacement.Usage;
         try
         {
             replacement.Usage = session.Usage.Add(compactionUsage);
@@ -58,7 +58,8 @@ public sealed class OpenAiResponsesCompaction
         return compactionUsage;
     }
 
-    internal async Task<AgentSession?> PrepareAsync(AgentSession session, bool automatic, ReasoningItemIdPolicy policy, CancellationToken token)
+    internal async Task<(AgentSession? Replacement, AgentUsage Usage, IReadOnlyList<AgentConversationItem>? SurvivingHistory)> PrepareAsync(
+        AgentSession session, bool automatic, ReasoningItemIdPolicy policy, Func<ValueTask<AgentSession?>> reload, CancellationToken token)
     {
         if (MaxRollbackItems is <= 0 || Threshold < 1)
         {
@@ -72,11 +73,14 @@ public sealed class OpenAiResponsesCompaction
             throw new InvalidOperationException("Compaction requires an OpenAI model.");
         }
 
-        if (session.Conversation.Count == 0 || session.HasPendingWork() || session.Conversation.Count > MaxRollbackItems)
+        if (session.Conversation.Count == 0 || session.HasPendingWork() || session.Conversation.Count > MaxRollbackItems
+            || session.ExpiresUtc <= DateTimeOffset.UtcNow)
         {
-            return null;
+            return (null, new(), null);
         }
 
+        // A custom store may expose a live collection instead of a detached snapshot.
+        session = session.Clone();
         var input = new JsonArray();
         int candidates = 0;
         foreach (var item in OpenAiResponsesRequestMapper.MapInput(session.Conversation, policy))
@@ -93,12 +97,43 @@ public sealed class OpenAiResponsesCompaction
 
         if (candidates == 0 || (automatic && candidates < Threshold))
         {
-            return null;
+            return (null, new(), null);
         }
 
-        using var response = await client.PostAsJsonAsync(Path, new { model = Model, input }, token).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        var body = await response.Content.ReadFromJsonAsync<JsonObject>(token).ConfigureAwait(false);
+        var usage = new AgentUsage { Requests = 1 };
+        try
+        {
+            using var response = await client.PostAsJsonAsync(Path, new { model = Model, input }, token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var body = await response.Content.ReadFromJsonAsync<JsonObject>(token).ConfigureAwait(false);
+            usage = AgentUsage.FromResponse(body?["usage"] as JsonObject, false);
+            var replacement = CreateReplacement(session, body);
+
+            // Expiration can change the visible items without advancing the store version.
+            var current = await reload().ConfigureAwait(false);
+            if (current is null || current.ExpiresUtc <= DateTimeOffset.UtcNow || session.ExpiresUtc <= DateTimeOffset.UtcNow)
+            {
+                return (null, usage, []);
+            }
+
+            if (current.Version != session.Version || current.HasPendingWork())
+            {
+                return (null, usage, null);
+            }
+
+            return current.MatchesHistory(session.Conversation)
+                ? (replacement, usage, null)
+                : (null, usage, current.Conversation);
+        }
+        catch (Exception error)
+        {
+            error.Data[nameof(AgentUsage)] = usage;
+            throw;
+        }
+    }
+
+    private static AgentSession CreateReplacement(AgentSession session, JsonObject? body)
+    {
         if (body?["output"] is not JsonArray { Count: > 0 } output || output.Any(item => item is not JsonObject entry
             || (string.IsNullOrWhiteSpace(entry["type"]?.ToString()) && (entry["role"] is null || entry["content"] is null))
             || (entry["type"]?.ToString() == "compaction" && string.IsNullOrWhiteSpace(entry["encrypted_content"]?.ToString()))))
@@ -123,7 +158,6 @@ public sealed class OpenAiResponsesCompaction
         }
 
         replacement.LastResponseId = null;
-        replacement.Usage = AgentUsage.FromResponse(body["usage"] as JsonObject, false);
         return replacement;
     }
 }
