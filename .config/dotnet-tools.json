@@ -9,13 +9,6 @@
       ],
       "rollForward": false
     },
-    "incursa.workbench": {
-      "version": "2026.3.20.285",
-      "commands": [
-        "workbench"
-      ],
-      "rollForward": false
-    },
     "incursa.testdocs.cli": {
       "version": "6.0.5",
       "commands": [

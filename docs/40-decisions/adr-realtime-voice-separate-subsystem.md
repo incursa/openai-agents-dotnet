@@ -1,14 +1,3 @@
----
-workbench:
-  type: adr
-  workItems:
-    - TASK-0002
-    - SPIKE-0001
-  codeRefs: []
-  path: /docs/40-decisions/adr-realtime-voice-separate-subsystem.md
-  pathHistory: []
----
-
 # Realtime voice as separate subsystem
 
 ## Status

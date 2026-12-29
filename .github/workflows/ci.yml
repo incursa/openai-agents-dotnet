@@ -56,6 +56,5 @@ jobs:
             artifacts/test-results/blocking/
             artifacts/test-results/advisory/
             artifacts/coverage/advisory/
-            artifacts/quality/testing/
             artifacts/quality/library-mutation-summary.md
             artifacts/quality/fuzz-corpus-summary.md

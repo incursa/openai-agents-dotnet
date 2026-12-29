@@ -1,13 +1,3 @@
----
-workbench:
-  type: guide
-  workItems:
-    - SPIKE-0002
-  codeRefs: []
-  path: /docs/20-architecture/tracing-and-exporters.md
-  pathHistory: []
----
-
 # Tracing and exporters design
 
 ## Notes

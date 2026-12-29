@@ -6,7 +6,6 @@ Read these inputs first:
 - `docs/parity/manifest.md`
 - `docs/parity/maintenance-checklist.md`
 - `docs/50-runbooks/upstream-sync.md`
-- `docs/70-work/items/TASK-0009-upstream-sync-workflow.md`
 - `tools/upstream-sync/CODEX_TRANSLATION_NOTES.md`
 
 Workflow contract:

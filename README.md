@@ -3,7 +3,6 @@
 [![CI](https://github.com/incursa/openai-agents-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/incursa/openai-agents-dotnet/actions/workflows/ci.yml)
 [![Quality](https://github.com/incursa/openai-agents-dotnet/actions/workflows/library-fast-quality.yml/badge.svg)](https://github.com/incursa/openai-agents-dotnet/actions/workflows/library-fast-quality.yml)
 [![Docs](https://github.com/incursa/openai-agents-dotnet/actions/workflows/testdocs.yml/badge.svg)](https://github.com/incursa/openai-agents-dotnet/actions/workflows/testdocs.yml)
-[![Nightly issue sync](https://github.com/incursa/openai-agents-dotnet/actions/workflows/workbench-nightly-sync.yml/badge.svg)](https://github.com/incursa/openai-agents-dotnet/actions/workflows/workbench-nightly-sync.yml)
 [![NuGet Core](https://img.shields.io/nuget/v/Incursa.OpenAI.Agents.svg)](https://www.nuget.org/packages/Incursa.OpenAI.Agents/)
 [![NuGet Extensions](https://img.shields.io/nuget/v/Incursa.OpenAI.Agents.Extensions.svg)](https://www.nuget.org/packages/Incursa.OpenAI.Agents.Extensions/)
 [![License](https://img.shields.io/github/license/incursa/openai-agents-dotnet)](LICENSE)
@@ -18,7 +17,6 @@ Upstream source of truth: [openai/openai-agents-python](https://github.com/opena
 - Includes: both direct runner usage and host-oriented Dependency Injection wiring.
 - Includes: standalone OpenAI audio APIs for file transcription and text-to-speech.
 - Excludes: realtime voice, browser/computer-use tools, tracing/eval/exporter suite, and multi-provider model abstractions.
-- Includes explicit quality and operational controls in this repository via Workbench and tested quality workflows.
 
 ## 10-minute mini guide
 
@@ -43,12 +41,10 @@ $Env:OPENAI_API_KEY = "sk-..." # PowerShell
 dotnet run --project samples/Incursa.OpenAI.Agents.HostSample/Incursa.OpenAI.Agents.HostSample.csproj
 ```
 
-4. Validate parity and quality workflow gates (quick path).
+4. Run the [blocking tests](scripts/quality/run-blocking-tests.ps1).
 
 ```bash
-dotnet test
-dotnet tool restore
-dotnet tool run workbench sync -- --issues --import-issues --docs --nav
+pwsh -File scripts/quality/run-blocking-tests.ps1
 ```
 
 ## Repository at a glance
@@ -229,10 +225,9 @@ sealed class DemoAuthResolver : IUserScopedMcpAuthResolver
 ## Quality and operations
 
 - **Quality lanes**: `dotnet test`, plus scripted quality workflows in [``scripts/quality/``](scripts/quality/).
-- **Workbench sync evidence**: [``scripts/quality/run-quality-evidence.ps1``](scripts/quality/run-quality-evidence.ps1) and [``.github/workflows/workbench-quality.yml``](.github/workflows/workbench-quality.yml) for advisory tests, mutation evidence, and fuzz corpus checks.
+- [CI](.github/workflows/ci.yml) runs the [quality evidence script](scripts/quality/run-quality-evidence.ps1) for advisory tests, package coverage, mutation testing, and fuzz corpus checks.
 - **Benchmarks**: [``benchmarks/README.md``](benchmarks/README.md).
 - **Fuzz harnesses**: [``fuzz/README.md``](fuzz/README.md), [``fuzz/corpus/README.md``](fuzz/corpus/README.md), [``scripts/quality/run-fuzz-corpus.ps1``](scripts/quality/run-fuzz-corpus.ps1).
-- **Nightly issue sync**: [``.github/workflows/workbench-nightly-sync.yml``](.github/workflows/workbench-nightly-sync.yml) (dry-run validation + artifact output).
 - **Scope parity tracking**: [``docs/parity/manifest.md``](docs/parity/manifest.md).
 - **Maintenance checklist**: [``docs/parity/maintenance-checklist.md``](docs/parity/maintenance-checklist.md).
 - **Upstream sync workflow**: [``tools/upstream-sync/README.md``](tools/upstream-sync/README.md).
@@ -240,12 +235,12 @@ sealed class DemoAuthResolver : IUserScopedMcpAuthResolver
 
 ### Direct verification commands
 
+Run the [traceability check](scripts/quality/validate-library-traceability.ps1), [blocking tests](scripts/quality/run-blocking-tests.ps1), and [quality checks](scripts/quality/run-quality-evidence.ps1) from the repository root.
+
 ```bash
-dotnet test
-dotnet tool restore
-dotnet tool run workbench sync -- --items --issues --import-issues --docs --nav
-dotnet tool run workbench quality sync -- --contract docs/30-contracts/test-gate.contract.yaml --results artifacts/test-results/advisory --coverage artifacts/coverage/advisory --out-dir artifacts/quality/testing
-dotnet tool run workbench quality show -- --kind report --path artifacts/quality/testing/quality-report.json
+pwsh -File scripts/quality/validate-library-traceability.ps1
+pwsh -File scripts/quality/run-blocking-tests.ps1
+pwsh -File scripts/quality/run-quality-evidence.ps1
 ```
 
 ## Documentation
@@ -265,7 +260,7 @@ When changing behavior mirrored from upstream:
 1. Review the equivalent Python SDK change.
 2. Update the .NET implementation and relevant tests.
 3. Update docs/examples if behavior or API changed.
-4. Run the quality/sync workflows before opening PR.
+4. Run the [quality checks](scripts/quality/README.md) before opening a pull request.
 5. When editing Markdown, link repo-local references with relative links and keep code-styled labels inside the link text; use absolute URLs only for package-facing or external docs.
 
 ## License

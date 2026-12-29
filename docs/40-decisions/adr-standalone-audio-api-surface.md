@@ -1,13 +1,3 @@
----
-workbench:
-  type: adr
-  workItems:
-    - TASK-0002
-  codeRefs: []
-  path: /docs/40-decisions/adr-standalone-audio-api-surface.md
-  pathHistory: []
----
-
 # Standalone audio API surface
 
 ## Status

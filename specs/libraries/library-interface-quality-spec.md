@@ -12,7 +12,7 @@ This specification defines the minimum production-readiness contract for the rep
 - public API changes are intentionally tracked
 - public behavior is explicitly specified
 - tests and quality lanes are traceable to authored scenarios
-- coverage, mutation, and Workbench evidence are wired into the repo lifecycle
+- [CI](../../.github/workflows/ci.yml) collects coverage, mutation test results, and fuzz corpus results
 
 All requirements use stable scenario IDs (`LIB-*`) and are traceable via [``specs/libraries/library-conformance-matrix.md``](library-conformance-matrix.md).
 
@@ -24,7 +24,6 @@ All requirements use stable scenario IDs (`LIB-*`) and are traceable via [``spec
 - `LIB-GOV-TESTDOCS-001`: Test documentation generation and analyzer enforcement are available for the maintained test suite.
 - `LIB-GOV-COV-001`: Coverage gate automation exists for each public package.
 - `LIB-GOV-MUT-001`: Mutation automation exists for each public package, with thresholds tracked explicitly.
-- `LIB-GOV-WORKBENCH-001`: Workbench quality evidence can normalize advisory results and coverage from the maintained contract files.
 
 ## Domain Requirements
 - `LIB-COMP-API-001`: Agent composition APIs are intentionally public and covered by composition-focused tests.

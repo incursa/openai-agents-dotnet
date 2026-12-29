@@ -1,12 +1,3 @@
----
-workbench:
-  type: doc
-  workItems: []
-  codeRefs: []
-  pathHistory: []
-  path: /docs/testing/test-doc-schema.md
----
-
 # Test Documentation Schema
 
 The test documentation generator reads XML documentation from test methods and normalizes a small set of metadata fields.

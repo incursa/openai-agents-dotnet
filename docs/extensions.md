@@ -1,16 +1,3 @@
----
-workbench:
-  type: guide
-  workItems: []
-  codeRefs:
-    - src/Incursa.OpenAI.Agents.Extensions/ServiceCollectionExtensions.cs
-    - samples/Incursa.OpenAI.Agents.ConsoleSample/Program.cs
-    - samples/Incursa.OpenAI.Agents.HostSample/Program.cs
-    - tests/Incursa.OpenAI.Agents.Tests/DependencyInjectionTests.cs
-  pathHistory: []
-  path: /docs/extensions.md
----
-
 # Extensions and hosting
 
 The upstream Python SDK does not include a .NET DI package, so this area documents the
