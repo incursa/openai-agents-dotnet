@@ -1,0 +1,21 @@
+name: Release signed packages
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '3,18,33,48 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    if: github.repository_id == '1184689089' && github.ref == 'refs/heads/main' && github.ref_protected
+    permissions:
+      contents: write
+      actions: write
+    uses: incursa/public-workflows/.github/workflows/release-nuget.yml@a34a65b65c4c22240a1b41af1f7bb6dc38ef0796
+    with:
+      baseline: 2.3.2@c4256f90be994b0de6f6bf5b14228af1e7ef7f2e
