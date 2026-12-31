@@ -579,6 +579,215 @@ public sealed class RunnerParityTests
         Assert.Equal(1, executions);
     }
 
+    /// <summary>Each guardrail receives independent message data.</summary>
+    /// <intent>Keep mutations local to a single evaluation.</intent>
+    /// <scenario>LIB-EXEC-GUARDRAIL-001</scenario>
+    /// <behavior>The next check, model, saved history and caller retain the original value.</behavior>
+    [Fact]
+    public async Task IsolatedGuardrailInput()
+    {
+        var input = new AgentConversationItem(AgentItemTypes.UserInput, "user", "test")
+        {
+            Data = JsonNode.Parse("""{"parts":["original"]}"""),
+        };
+        var agent = new Agent<int>
+        {
+            Name = "test",
+            InputGuardrails =
+            [
+                new InputCheck(ctx =>
+                {
+                    var items = Assert.IsAssignableFrom<IReadOnlyList<AgentConversationItem>>(ctx.Input);
+                    items[0].Data!["parts"]![0] = "changed";
+                    return GuardrailResult.Allow();
+                }),
+                new InputCheck(ctx =>
+                {
+                    Assert.Equal("original", ctx.Conversation[0].Data!["parts"]![0]!.ToString());
+                    return GuardrailResult.Allow();
+                }),
+            ],
+        };
+        var store = new InMemoryAgentSessionStore();
+        var result = await new AgentRunner(store).RunAsync(new AgentRunRequest<int>(agent, 0) { InputItems = [input] },
+            new Model((request, _) =>
+            {
+                Assert.Equal("original", request.Conversation[0].Data!["parts"]![0]!.ToString());
+                return Final("done");
+            }));
+        Assert.Equal("original", (await store.LoadAsync(result.SessionKey))!.Conversation[0].Data!["parts"]![0]!.ToString());
+        Assert.Equal("original", input.Data!["parts"]![0]!.ToString());
+    }
+
+    /// <summary>Recover the first streamed approval write.</summary>
+    /// <intent>Reconcile a lost acknowledgement before making a decision available.</intent>
+    /// <scenario>LIB-EXEC-APPROVAL-001</scenario>
+    /// <behavior>Complete saves and missing writes recover once. Partial writes stop before dispatch.</behavior>
+    [Theory]
+    [InlineData("before")]
+    [InlineData("after")]
+    [InlineData("partial")]
+    [InlineData("cancel")]
+    public async Task RecoverStreamedPause(string failure)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var store = new PauseStore(failure, stop);
+        var runner = new AgentRunner(store, new RequireApproval());
+        List<string> executed = [];
+        var agent = new Agent<int> { Name = "test", Tools = [Tool(executed, true), Tool(executed, false)] };
+        var model = new Model((_, _) => new() { ToolCalls = [new("a", "read"), new("b", "write")] }, (_, _) => Final("done"));
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            await foreach (var evt in runner.RunStreamingAsync(AgentRunRequest<int>.FromUserInput(agent, "start", 0), model, stop.Token))
+            {
+                Assert.NotEqual(AgentItemTypes.ApprovalRequired, evt.Item?.ItemType);
+            }
+        });
+
+        Assert.IsAssignableFrom(failure == "cancel" ? typeof(OperationCanceledException) : typeof(IOException), error);
+        var failed = Assert.IsType<AgentRunState<int>>(AgentRunFailure.GetState<int>(error!));
+        Assert.Empty(failed.PendingApprovals);
+        var retry = AgentRunRequest<int>.FromState(failed, 0);
+        if (failure == "partial")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(retry, model));
+            Assert.Equal(["a"], executed);
+            return;
+        }
+
+        var pause = await runner.RunAsync(retry, model);
+        Assert.Equal("b", pause.ApprovalRequest!.ToolCallId);
+        Assert.Equal(["a"], executed);
+        var done = await runner.RunAsync(AgentRunRequest<int>.ResumeApproved(pause.State!, 0, "b"), model);
+        Assert.Equal(["a", "b"], executed);
+        Assert.Equal("done", done.FinalOutput?.Text);
+        Assert.Equal(["a", "b"], done.Conversation.Where(item => item.ItemType == AgentItemTypes.ToolOutput).Select(item => item.ToolCallId));
+    }
+
+    private sealed class PauseStore(string failure, CancellationTokenSource stop) : IAgentSessionStore
+    {
+        private readonly InMemoryAgentSessionStore inner = new();
+        private bool failed;
+
+        public ValueTask<AgentSession?> LoadAsync(string sessionKey, CancellationToken cancellationToken)
+            => inner.LoadAsync(sessionKey, cancellationToken);
+
+        public async ValueTask SaveAsync(AgentSession session, CancellationToken cancellationToken)
+        {
+            if (!failed && session.RequiresApproval())
+            {
+                failed = true;
+                if (failure == "cancel")
+                {
+                    stop.Cancel();
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                if (failure == "partial")
+                {
+                    var partial = session.Clone();
+                    partial.Conversation = partial.Conversation.Take(2).ToList();
+                    partial.PendingApprovals.Clear();
+                    await inner.SaveAsync(partial, cancellationToken);
+                }
+                else if (failure == "after")
+                {
+                    await inner.SaveAsync(session, cancellationToken);
+                }
+
+                throw new IOException();
+            }
+
+            await inner.SaveAsync(session, cancellationToken);
+        }
+    }
+
+    /// <summary>Concurrent appends invalidate only newly generated compaction markers.</summary>
+    /// <intent>Retain the competing turn and both answers in order.</intent>
+    /// <scenario>LIB-EXEC-SESSION-001</scenario>
+    /// <behavior>The run reports its generated marker while storage keeps only covered summaries.</behavior>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task OverlappingCompaction(bool overlap, bool pause)
+    {
+        var store = new InMemoryAgentSessionStore();
+        var agent = new Agent<int> { Name = "test", Tools = [Tool([], true)] };
+        var request = AgentRunRequest<int>.FromUserInput(agent, "first", 0, "shared");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new AgentRunner(store, new RequireApproval());
+        var run = runner.RunAsync(request, new PausedModel(entered, release, pause));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (overlap)
+        {
+            await runner.RunAsync(request with { UserInput = "peer" }, new Model((_, _) => Final("reply")));
+        }
+
+        release.SetResult();
+        var result = await run;
+        if (pause)
+        {
+            var saved = (await store.LoadAsync("shared"))!;
+            result = await runner.RunAsync(saved.ResumeApproved(agent, 0, "write"), new PausedModel(entered, release, false));
+        }
+
+        Assert.Single(result.Items, item => item.ItemType == "compaction");
+        var session = (await store.LoadAsync("shared"))!;
+        var texts = session.Conversation.Where(item => item.ToolCallId is null).Select(item => item.Text);
+        Assert.Equal(overlap ? ["first", "peer", "reply", "last"] : new[] { "first", null, "last" }, texts);
+        Assert.Equal(overlap ? null : "response", session.LastResponseId);
+    }
+
+    private sealed class PausedModel(TaskCompletionSource entered, TaskCompletionSource release, bool pause) : IAgentTurnExecutor<int>
+    {
+        public async ValueTask<AgentTurnResponse<int>> ExecuteTurnAsync(AgentTurnRequest<int> request, CancellationToken cancellationToken)
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            if (pause)
+            {
+                return new() { ToolCalls = [new("write", "write")] };
+            }
+
+            return Final("last") with
+            {
+                Items = [new AgentRunItem("compaction", "system", "test") { Data = new JsonObject { ["encrypted_content"] = "opaque" } }],
+                ResponseId = "response",
+            };
+        }
+    }
+
+    /// <summary>Refresh an approval's saved history before claiming the call.</summary>
+    /// <intent>Preserve appends made after the run paused and during the first resume read.</intent>
+    /// <scenario>LIB-EXEC-SESSION-001</scenario>
+    /// <behavior>Reordered argument properties match once and the new input survives the decision.</behavior>
+    [Fact]
+    public async Task RefreshResumedHistory()
+    {
+        var store = new VisibleHistory();
+        var runner = new AgentRunner(store, new RequireApproval());
+        var agent = new Agent<int> { Name = "test", Tools = [Tool([], true)] };
+        var model = new Model((_, _) => new()
+        {
+            ResponseId = "old",
+            ToolCalls = [new("a", "write", JsonNode.Parse("""{"one":1,"two":2}"""))],
+        }, (request, _) =>
+        {
+            Assert.Null(request.PreviousResponseId);
+            Assert.Single(request.Conversation, item => item.Text == "peer");
+            return Final("ok");
+        });
+        var pause = await runner.RunAsync(new AgentRunRequest<int>(agent, 0) { SessionKey = "ttl" }, model);
+        store.Session.Conversation[1] = store.Session.Conversation[1] with { Data = JsonNode.Parse("""{"two":2,"one":1}""") };
+        store.AfterRead = () => store.Session.Conversation.Add(new(AgentItemTypes.UserInput, "user", "test") { Text = "peer" });
+        await runner.RunAsync(AgentRunRequest<int>.ResumeApproved(pause.State!, 0, "a"), model);
+        Assert.Single(store.Session.Conversation, item => item.Text == "peer");
+        Assert.Single(store.Session.Conversation, item => item.ItemType == AgentItemTypes.ToolCall);
+    }
+
     /// <summary>Contextual persistence failures expose an updated checkpoint.</summary>
     /// <intent>Recover a completed approved call without repeating the side effect.</intent>
     /// <scenario>LIB-EXEC-APPROVAL-001</scenario>
@@ -699,6 +908,40 @@ public sealed class RunnerParityTests
         Assert.Equal(automatic ? 2 : 1, store.Session.Version);
     }
 
+    /// <summary>A peer may append while automatic compaction is running.</summary>
+    /// <intent>Keep a discarded replacement out of the returned checkpoint.</intent>
+    /// <scenario>LIB-EXEC-SESSION-001</scenario>
+    /// <behavior>Resume sees the peer's input without reusing an uncovered response ID.</behavior>
+    [Fact]
+    public async Task ConcurrentCompactionAppend()
+    {
+        var store = new VisibleHistory();
+        using var client = new HttpClient(new CompactHandler
+        {
+            OnRequest = () =>
+            {
+                store.Session.Conversation.Add(new(AgentItemTypes.UserInput, "user", "test") { Text = "peer" });
+                store.Session.Version++;
+            },
+        }) { BaseAddress = new Uri("https://example.test/") };
+        var request = new AgentRunRequest<int>(new() { Name = "test" }, 0)
+        {
+            SessionKey = "ttl",
+            Options = new() { Compaction = new OpenAiResponsesCompaction(client) { Threshold = 1 } },
+        };
+        var result = await new AgentRunner(store).RunAsync(request, new Model((_, _) => Final("reply") with { ResponseId = "stale" }));
+        Assert.Null(result.State!.LastResponseId);
+        Assert.Equal("peer", result.State.Conversation.Last().Text);
+        Assert.Equal(5, result.Usage.TotalTokens);
+        Assert.Equal(3, store.Session.Version);
+        await new AgentRunner(store).RunAsync(AgentRunRequest<int>.FromState(result.State, 0), new Model((turn, _) =>
+        {
+            Assert.Null(turn.PreviousResponseId);
+            Assert.Equal("peer", turn.Conversation.Last().Text);
+            return Final("done");
+        }));
+    }
+
     private sealed class VisibleHistory : IAgentSessionStore
     {
         public AgentSession Session { get; private set; } = new()
@@ -708,8 +951,15 @@ public sealed class RunnerParityTests
             Conversation = [new(AgentItemTypes.UserInput, "user", "test") { Text = "expires" }],
         };
 
+        public Action? AfterRead { get; set; }
+
         public ValueTask<AgentSession?> LoadAsync(string sessionKey, CancellationToken cancellationToken)
-            => ValueTask.FromResult<AgentSession?>(Session.Clone());
+        {
+            var snapshot = Session.Clone();
+            AfterRead?.Invoke();
+            AfterRead = null;
+            return ValueTask.FromResult<AgentSession?>(snapshot);
+        }
 
         public ValueTask SaveAsync(AgentSession session, CancellationToken cancellationToken)
         {

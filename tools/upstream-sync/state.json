@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "lastSuccessUtc": "2026-12-29T15:40:50.2798220Z",
+  "lastSuccessUtc": "2026-12-31T16:06:08.8139708Z",
   "sources": [
     {
       "key": "python",
@@ -9,8 +9,8 @@
       "localPath": "C:\\shared\\src\\openai\\openai-agents-python",
       "branch": "main",
       "role": "behavioral-source-of-truth",
-      "lastAppliedSha": "51a36140b7a682c2adc35245d68018b9fa2739f1",
-      "lastAppliedUtc": "2026-12-29T15:40:50.2798220Z"
+      "lastAppliedSha": "cbd64444f9a92c7b757eb0dd238295ffb19d6044",
+      "lastAppliedUtc": "2026-12-31T16:06:08.8139708Z"
     },
     {
       "key": "js",
@@ -19,8 +19,8 @@
       "localPath": "C:\\shared\\src\\openai\\openai-agents-js",
       "branch": "main",
       "role": "supporting-signal",
-      "lastAppliedSha": "9624730a37f9c3875c088ef225eafca5775aab14",
-      "lastAppliedUtc": "2026-12-29T15:40:50.2798220Z"
+      "lastAppliedSha": "a8a9b28c5b389fdc09506fe966bea0316d25d7b6",
+      "lastAppliedUtc": "2026-12-31T16:06:08.8139708Z"
     }
   ]
 }

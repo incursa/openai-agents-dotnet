@@ -122,6 +122,8 @@ During a run, [`Steer()`](../src/Incursa.OpenAI.Agents/Core/AgentRunInputQueue.c
 
 Give each agent a unique name when saving runs. [Session recovery](../src/Incursa.OpenAI.Agents/Core/SessionRecovery.cs) uses the saved destination after a handoff, even if a history filter removed the transfer. It rejects ambiguous destinations.
 
+If a session write fails at the first streamed approval pause, recover the checkpoint with [`AgentRunFailure.GetState<TContext>()`](../src/Incursa.OpenAI.Agents/Core/AgentRunFailure.cs). Pass it to [`AgentRunRequest<TContext>.FromState()`](../src/Incursa.OpenAI.Agents/Core/Conversation.cs) with the same session store and context. Wait for the recovered approval request before submitting a decision.
+
 After a reasoning deadline expires, call [`RenewDeadline()`](../src/Incursa.OpenAI.Agents/Core/Conversation.cs) on the paused state before adding follow-up messages. Keep the fresh update in any model input filter. If several updates look identical and you keep just the newest, return the original item so the runner can identify it.
 
 ## Next steps

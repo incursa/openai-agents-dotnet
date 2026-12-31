@@ -754,6 +754,9 @@ public sealed record AgentPendingApproval<TContext>
 
 public sealed record AgentRunState<TContext>
 {
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal UnconfirmedPause<TContext>? FailedPause { get; init; }
+
     /// <summary>Provider reason for an intermediate checkpoint.</summary>
     public string? CheckpointReason { get; init; }
 
@@ -781,6 +784,9 @@ public sealed record AgentRunState<TContext>
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal int? RenewalIndex { get; init; }
 
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool HistoryChanged { get; init; }
+
     /// <summary>Request a fresh reasoning window without resetting the turn budget.</summary>
     public AgentRunState<TContext> RenewDeadline()
     {
@@ -796,7 +802,8 @@ public sealed record AgentRunState<TContext>
     public AgentRunState<TContext> AddInput(string text)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        if (!HasRemainingTurns || (CheckpointReason is null && PendingApprovals.Count == 0 && PendingHandoff is null))
+        if (!HasRemainingTurns || FailedPause is not null || CheckpointReason == OpenAiPersistentReasoning.Unrecoverable
+            || (CheckpointReason is null && PendingApprovals.Count == 0 && PendingHandoff is null))
         {
             throw new InvalidOperationException("Input requires a resumable checkpoint with remaining turns.");
         }
@@ -1242,6 +1249,8 @@ public sealed record AgentHandoffRequest<TContext>
 
 public sealed record AgentTurnRequest<TContext>
 {
+    internal Action? OnFunctionOutputDispatch { get; init; }
+
     /// <summary>Creates a turn request with default options.</summary>
     public AgentTurnRequest(Agent<TContext> agent, TContext context, string sessionKey, int turnNumber, IReadOnlyList<AgentConversationItem> conversation)
         : this(agent, context, sessionKey, turnNumber, conversation, null, null, null)

@@ -166,6 +166,108 @@ public sealed class ResponsesParityTests
         Assert.Contains("response.completed", error.Message);
     }
 
+    /// <summary>Cancelled delivery of a function result cannot be retried against server history.</summary>
+    /// <intent>Use the final mapped input to distinguish a sent output from one removed by a filter.</intent>
+    /// <scenario>LIB-OAI-STREAM-001</scenario>
+    /// <behavior>Only a dispatched output on a stateful request makes the saved run terminal.</behavior>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task CancelFunctionOutput(bool stateful, bool filtered)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var store = new InMemoryAgentSessionStore();
+        var session = new AgentSession
+        {
+            SessionKey = "delivery",
+            LastResponseId = stateful ? "previous" : null,
+            Conversation =
+            [
+                new(AgentItemTypes.ToolCall, "assistant", "test") { Name = "lookup", ToolCallId = "a" },
+                new(AgentItemTypes.ToolOutput, "tool", "test") { Text = "ok", ToolCallId = "a" },
+            ],
+        };
+        await store.SaveAsync(session);
+        var client = new Client(Message("ok"))
+        {
+            Frames = [Frame("response.completed", Message("answer"))],
+            AfterStream = stop.Cancel,
+        };
+        var runner = new OpenAiResponsesRunner(client, store, null, null, null, null, null, null);
+        var agent = new Agent<int> { Name = "test" };
+        var request = AgentRunRequest<int>.FromState(session.ToRunState(agent), 0, null, null, new()
+        {
+            ModelInputFilterAsync = filtered ? (_, _) => ValueTask.FromResult<IReadOnlyList<AgentConversationItem>>([]) : null,
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in runner.RunStreamingAsync(request, stop.Token))
+            {
+            }
+        });
+
+        var state = (await store.LoadAsync("delivery"))!.ToRunState(agent);
+        if (stateful && !filtered)
+        {
+            Assert.Throws<InvalidOperationException>(() => state.AddInput("again"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(request));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(AgentRunRequest<int>.FromState(state, 0)));
+            Assert.Empty(client.Requests);
+        }
+        else
+        {
+            Assert.Equal("ok", (await runner.RunAsync(AgentRunRequest<int>.FromState(state, 0))).FinalOutput?.Text);
+        }
+    }
+
+    /// <summary>Reasoning ID omission also applies to raw compacted items on resume.</summary>
+    /// <intent>Keep the original session reusable with either policy.</intent>
+    /// <scenario>LIB-OAI-REASONING-001</scenario>
+    /// <behavior>Replay omits the ID and retains encrypted content without changing storage.</behavior>
+    [Fact]
+    public async Task ResumeCompactedReasoning()
+    {
+        var store = new InMemoryAgentSessionStore();
+        var session = new AgentSession { SessionKey = "history" };
+        var reasoning = JsonNode.Parse("""{"type":"reasoning","id":"rs_history","summary":[],"encrypted_content":"opaque"}""");
+        session.Conversation.Add(new("compacted_input", "assistant", "test") { Data = reasoning });
+        await store.SaveAsync(session);
+        var client = new Client(Message("done"));
+        var runner = new OpenAiResponsesRunner(client, store, null, null, null, null, null, null);
+        var state = session.ToRunState(new Agent<int> { Name = "test" });
+        await runner.RunAsync(AgentRunRequest<int>.FromState(state, 0, null, null, new() { ReasoningItemIdPolicy = ReasoningItemIdPolicy.Omit }));
+        var sent = client.Requests.Single()["input"]![0]!;
+        Assert.False(sent.AsObject().ContainsKey("id"));
+        Assert.Equal("opaque", sent["encrypted_content"]?.ToString());
+        Assert.Equal("rs_history", (await store.LoadAsync("history"))!.Conversation[0].Data?["id"]?.ToString());
+    }
+
+    /// <summary>Handoff filtering detaches messages from removed reasoning.</summary>
+    /// <intent>Preserve repeated replies and unrelated identifiers.</intent>
+    /// <scenario>LIB-OAI-HANDOFF-001</scenario>
+    /// <behavior>Only the first linked reply loses its identifier in model input.</behavior>
+    [Fact]
+    public async Task FilterCompactedReplies()
+    {
+        var message = JsonNode.Parse("""{"type":"message","role":"assistant","id":"msg","content":[{"type":"output_text","text":"reply","annotations":[]}]}""")!;
+        var agent = new Agent<int> { Name = "target" };
+        var request = new AgentTurnRequest<int>(agent, 0, "session", 2,
+        [
+            new("compacted_input", "assistant", "test") { Data = JsonNode.Parse("""{"type":"reasoning","id":"rs","summary":[]}""") },
+            new("compacted_input", "assistant", "test") { Data = message },
+            new("compacted_input", "assistant", "test") { Data = message },
+            new(AgentItemTypes.HandoffOccurred, "system", "target"),
+        ], null, null, new() { HandoffHistoryMode = AgentHandoffHistoryMode.NormalizeModelInputAfterHandoff });
+        var plan = await new OpenAiResponsesRequestMapper().CreateAsync(request);
+        var input = OpenAiSdkSerialization.ToJsonObject(plan.Options)["input"]!.AsArray();
+        Assert.Equal(3, input.Count);
+        Assert.Null(input[0]!["id"]);
+        Assert.Equal("reply", input[0]!["content"]![0]!["text"]?.ToString());
+        Assert.Equal("msg", input[1]!["id"]?.ToString());
+        Assert.Equal("msg", message["id"]?.ToString());
+    }
+
     /// <summary>Hosted approvals resume on the same server.</summary>
     /// <intent>Keep server decisions separate from local functions.</intent>
     /// <scenario>LIB-OAI-MCP-001</scenario>
@@ -177,7 +279,8 @@ public sealed class ResponsesParityTests
             {"id":"a","output":[{"type":"mcp_approval_request","server_label":"mail","id":"apr_1","name":"send","arguments":"{}"}]}
             """)!.AsObject();
         var client = new Client(first, Message("done"));
-        var runner = new OpenAiResponsesRunner(client);
+        var store = new InMemoryAgentSessionStore();
+        var runner = new OpenAiResponsesRunner(client, store, null, null, null, null, null, null);
         var agent = new Agent<int>
         {
             Name = "test",
@@ -186,7 +289,13 @@ public sealed class ResponsesParityTests
         var result = await runner.RunAsync(new AgentRunRequest<int>(agent, 0));
         Assert.True(result.RequiresApproval);
         Assert.DoesNotContain("private", System.Text.Json.JsonSerializer.Serialize(result.ApprovalRequest));
-        var resumed = await runner.RunAsync(AgentRunRequest<int>.ResumeApproved(result.State!, 0, "apr_1"));
+        var missing = agent.CloneWith(null, []);
+        var saved = (await store.LoadAsync(result.SessionKey))!;
+        Assert.Throws<InvalidOperationException>(() => saved.ToRunState(missing));
+        var changed = result.State! with { CurrentAgent = missing };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(AgentRunRequest<int>.FromState(changed, 0)));
+        var resumed = await runner.RunAsync(AgentRunRequest<int>.ResumeApproved(saved.ToRunState(agent), 0, "apr_1"));
+        Assert.Empty((await store.LoadAsync(result.SessionKey))!.ToRunState(missing).PendingApprovals);
         Assert.Equal("done", resumed.FinalOutput?.Text);
         JsonNode response = client.Requests[1]["input"]!.AsArray().Last()!;
         Assert.Equal("mcp_approval_response", response["type"]?.ToString());
@@ -620,6 +729,7 @@ public sealed class ResponsesParityTests
         private readonly Queue<JsonObject> turns = new(responses);
         public AgentRunInputQueue? SteerOnSecondRequest { get; init; }
         public bool Stall { get; init; }
+        public Action? AfterStream { get; init; }
         public List<JsonObject> Requests { get; } = [];
         public IReadOnlyList<OpenAiResponsesStreamEvent> Frames { get; init; } = [];
 
@@ -654,6 +764,8 @@ public sealed class ResponsesParityTests
                 await Task.Yield();
                 yield return frame;
             }
+
+            AfterStream?.Invoke();
         }
     }
 }

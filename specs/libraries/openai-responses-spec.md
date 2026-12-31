@@ -28,3 +28,7 @@ The [turn executor](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesTurnEx
 [Persistent reasoning](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiPersistentReasoning.cs) uses local history, the hosted clock and a 24-hour deadline. A passive deadline checkpoint requires explicit renewal and remaining turns. [Programmatic calls](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesResponseMapper.cs) must reference an active program and a function that permits that caller.
 
 Each expiry requires a fresh update, including consecutive pauses with empty output. The [runner](../../src/Incursa.OpenAI.Agents/Core/AgentRunner.cs) checks the new input with guardrails and verifies that the filtered request retains the renewal before saving it. A retry can reuse that admitted update until the model accepts it. A completed tool invocation whose output was withheld prevents replay of the renewed run.
+
+If a stream is cancelled after dispatching a function result to server history and before saving the turn, the [runner](../../src/Incursa.OpenAI.Agents/Core/AgentRunner.cs) marks the checkpoint unrecoverable. This prevents replay of a result the server may already have accepted.
+
+[Input mapping](../../src/Incursa.OpenAI.Agents/OpenAI/OpenAiResponsesMapping.cs) applies the reasoning ID policy to compacted history on resume. When handoff normalization removes reasoning, the following reply keeps its content and loses the linked ID. These changes leave stored items intact.

@@ -209,7 +209,11 @@ internal sealed class OpenAiResponsesRequestMapper
         }
 
         ApplyModelSettings(ref requestOptions, settings);
-        var plan = new OpenAiResponsesTurnPlan<TContext>(requestOptions, request.Agent, handoffMap);
+        var plan = new OpenAiResponsesTurnPlan<TContext>(requestOptions, request.Agent, handoffMap)
+        {
+            SendsFunctionOutputToServerHistory = (requestOptions.PreviousResponseId is not null || settings["conversation"] is not null)
+                && inputItems.Any(item => item is FunctionCallOutputResponseItem),
+        };
         foreach (var item in request.Conversation)
         {
             if (item.ItemType == "program" && item.ToolCallId is string id)
@@ -296,7 +300,7 @@ internal sealed class OpenAiResponsesRequestMapper
         => item.ItemType switch
         {
             _ when (OpenAiPersistentReasoning.IsTiming(item.ItemType) || item.ItemType is "compacted_input" or "compaction" or "mcp_call" or "program" or "program_output" or "web_search_call" or "image_generation_call" or AgentItemTypes.McpListTools)
-                && item.Data is JsonObject raw => Replay(raw),
+                && item.Data is JsonObject raw => Replay(raw, reasoningItemIdPolicy),
             "mcp_approval_request" => OpenAiSdkSerialization.ReadModel<ResponseItem>(new JsonObject
             {
                 ["type"] = item.ItemType,
@@ -334,11 +338,11 @@ internal sealed class OpenAiResponsesRequestMapper
             }),
         };
 
-    private static ResponseItem Replay(JsonObject raw)
+    private static ResponseItem Replay(JsonObject raw, ReasoningItemIdPolicy policy)
     {
         var copy = raw.DeepClone().AsObject();
         copy.Remove("created_by");
-        if (copy["id"]?.ToString() == "__fake_id__")
+        if (copy["id"]?.ToString() == "__fake_id__" || (policy == ReasoningItemIdPolicy.Omit && copy["type"]?.ToString() == "reasoning"))
         {
             copy.Remove("id");
         }
@@ -545,14 +549,37 @@ internal sealed class OpenAiResponsesRequestMapper
             && request.Conversation.Any(item => item.ItemType == AgentItemTypes.HandoffOccurred && string.Equals(item.AgentName, request.Agent.Name, StringComparison.Ordinal));
 
     private static IReadOnlyList<AgentConversationItem> NormalizeConversationForHandoff(IReadOnlyList<AgentConversationItem> conversation)
-        => conversation
-            .Where(item => !OpenAiPersistentReasoning.IsTiming(item.ItemType) && item.ItemType is not AgentItemTypes.ToolCall
-                and not "program" and not "program_output"
-                and not AgentItemTypes.ToolOutput
-                and not AgentItemTypes.Reasoning
-                and not AgentItemTypes.ApprovalRequired
-                and not AgentItemTypes.McpListTools)
-            .ToArray();
+    {
+        List<AgentConversationItem> retained = [];
+        bool removedReasoning = false;
+        foreach (var item in conversation)
+        {
+            string? type = item.ItemType == "compacted_input" ? item.Data?["type"]?.ToString() : item.ItemType;
+            if (type == AgentItemTypes.Reasoning)
+            {
+                removedReasoning = true;
+                continue;
+            }
+
+            if (removedReasoning && item.ItemType == "compacted_input" && type == "message"
+                && item.Role == "assistant" && item.Data is JsonObject message && message.ContainsKey("id"))
+            {
+                var copy = message.DeepClone().AsObject();
+                copy.Remove("id");
+                retained.Add(item with { Data = copy });
+            }
+            else if (!OpenAiPersistentReasoning.IsTiming(item.ItemType) && item.ItemType is not AgentItemTypes.ToolCall
+                and not "program" and not "program_output" and not AgentItemTypes.ToolOutput
+                and not AgentItemTypes.ApprovalRequired and not AgentItemTypes.McpListTools)
+            {
+                retained.Add(item);
+            }
+
+            removedReasoning = false;
+        }
+
+        return retained;
+    }
 
     private static string? FindLastHandoffSourceAgentName(IReadOnlyList<AgentConversationItem> conversation)
         => conversation.LastOrDefault(item => item.ItemType == AgentItemTypes.HandoffRequested)?.AgentName;

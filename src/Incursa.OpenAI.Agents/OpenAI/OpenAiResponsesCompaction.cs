@@ -116,12 +116,7 @@ public sealed class OpenAiResponsesCompaction
                 return (null, usage, []);
             }
 
-            if (current.Version != session.Version || current.HasPendingWork())
-            {
-                return (null, usage, null);
-            }
-
-            return current.MatchesHistory(session.Conversation)
+            return current.Version == session.Version && !current.HasPendingWork() && current.MatchesHistory(session.Conversation)
                 ? (replacement, usage, null)
                 : (null, usage, current.Conversation);
         }
