@@ -34,7 +34,15 @@ jobs:
 
       - name: Check packed NuGet documentation and consumer examples
         shell: pwsh
-        run: ./scripts/release/test-package-readmes.ps1
+        run: ./scripts/release/test-package-readmes.ps1 -OutputDirectory artifacts/packages
+      - name: Retain main packages for API comparison
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nuget-packages
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Run blocking tests
         shell: pwsh
