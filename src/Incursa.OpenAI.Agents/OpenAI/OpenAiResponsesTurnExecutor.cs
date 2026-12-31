@@ -89,6 +89,12 @@ internal sealed class OpenAiResponsesTurnExecutor<TContext> : IStreamingAgentTur
         OpenAiResponseException? failure = null;
         try
         {
+            token.ThrowIfCancellationRequested();
+            if (plan.SendsFunctionOutputToServerHistory)
+            {
+                request.OnFunctionOutputDispatch?.Invoke();
+            }
+
             await foreach (var frame in client.StreamResponseAsync(CreateRequest(plan, true), token).ConfigureAwait(false))
             {
                 token.ThrowIfCancellationRequested();

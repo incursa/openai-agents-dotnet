@@ -52,12 +52,13 @@ public sealed partial class AgentRunner
     {
         foreach (IInputGuardrail<TContext> guardrail in handoff ? agent.InputGuardrails : GetInputGuardrails(agent, options))
         {
-            GuardrailResult result = await guardrail.EvaluateAsync(new GuardrailContext<TContext>(agent, context, sessionKey, userInput, conversation.AsReadOnly())
+            var input = AgentSession.Snapshot(conversation).AsReadOnly();
+            GuardrailResult result = await guardrail.EvaluateAsync(new GuardrailContext<TContext>(agent, context, sessionKey, userInput, input)
             {
                 Input = handoff || conversation.Count != 1 || conversation[0].ItemType != AgentItemTypes.UserInput
                     || options.InputGuardrailInputFormat == InputGuardrailInputFormat.InputItems
                     || (options.InputGuardrailInputFormat is null && emitAsync is not null)
-                    ? conversation.AsReadOnly() : userInput,
+                    ? input : userInput,
             }, cancellationToken).ConfigureAwait(false);
             checks.Add(result.Snapshot());
             if (result.TripwireTriggered)
@@ -236,13 +237,7 @@ public sealed partial class AgentRunner
                 }
                 else
                 {
-                    if (call.ToolOrigin?.McpServerName is not string label
-                        || agent.HostedMcpTools.SingleOrDefault(server => server.ServerLabel == label) is not { } server
-                        || call.ToolOrigin.RecipientId != McpRecipient.Id(server.ServerUrl, server.ConnectorId, call.ToolName))
-                    {
-                        throw new InvalidOperationException("Hosted MCP approval recipient has changed.");
-                    }
-
+                    AgentSessionRecovery.ValidateHostedRecipient(agent, call.ToolName, call.ToolOrigin);
                     await AppendItemAsync(new AgentRunItem("mcp_approval_response", "system", agent.Name)
                     {
                         ToolCallId = call.CallId,

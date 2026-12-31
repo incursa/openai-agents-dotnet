@@ -46,6 +46,11 @@ public static class AgentSessionRecovery
             ResolveHandoff(currentAgent, transfer);
         }
 
+        foreach (var approval in session.PendingApprovals.Where(item => item.ToolType == "hosted_mcp"))
+        {
+            ValidateHostedRecipient(currentAgent, approval.ToolName, approval.ToolOrigin);
+        }
+
         session = session.Clone();
         return new(
             session.SessionKey,
@@ -66,11 +71,22 @@ public static class AgentSessionRecovery
             MaxTurns = session.MaxTurns,
             CheckpointReason = session.CheckpointReason,
             RenewalIndex = session.RenewalIndex,
+            HistoryChanged = session.HistoryChanged,
             GuardrailResults = session.GuardrailResults,
             PendingInput = session.PendingInput,
             PendingHandoff = session.PendingHandoff,
             RequiresHandoffInputGuardrails = session.RequiresHandoffInputGuardrails,
         };
+    }
+
+    internal static void ValidateHostedRecipient<TContext>(Agent<TContext> agent, string toolName, ToolOrigin? origin)
+    {
+        if (origin?.McpServerName is not string label
+            || agent.HostedMcpTools.SingleOrDefault(server => server.ServerLabel == label) is not { } server
+            || origin.RecipientId != McpRecipient.Id(server.ServerUrl, server.ConnectorId, toolName))
+        {
+            throw new InvalidOperationException("Hosted MCP approval recipient has changed.");
+        }
     }
 
     internal static AgentHandoff<TContext> ResolveHandoff<TContext>(Agent<TContext> agent, AgentConversationItem transfer)
@@ -214,4 +230,28 @@ public static class AgentSessionRecovery
         => AgentRunRequest<TContext>
             .ResumeRejected(session.ToRunState(currentAgent), context, toolCallId, reason, maxTurns, options)
             .WithExpectedSessionVersion(session.Version);
+}
+
+// A failed save can leave either the predecessor or the whole approval batch in the store.
+internal sealed record UnconfirmedPause<TContext>(
+    string SessionKey, long Version, int HistoryCount, IReadOnlyList<AgentPendingApproval<TContext>> Approvals)
+{
+    internal bool WasCommitted(AgentSession session, AgentRunState<TContext> state)
+    {
+        if (session.SessionKey == SessionKey && state.SessionKey == SessionKey && Approvals.Count > 0)
+        {
+            if (session.PendingApprovals.Count == Approvals.Count && session.MatchesHistory(state.Conversation))
+            {
+                return true;
+            }
+
+            if (session.Version == Version && session.Conversation.Count == HistoryCount
+                && session.PendingApprovals.Count == 0 && AgentSession.StartsWith(state.Conversation, session.Conversation))
+            {
+                return false;
+            }
+        }
+
+        throw new InvalidOperationException("The failed approval write no longer matches the original session.");
+    }
 }

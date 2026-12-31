@@ -16,6 +16,9 @@ public sealed class AgentSession
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal int? RenewalIndex { get; set; }
 
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool HistoryChanged { get; set; }
+
     /// <summary>Guardrail evaluations completed through this checkpoint.</summary>
     public IReadOnlyList<GuardrailResult> GuardrailResults { get; set; } = [];
 
@@ -72,6 +75,7 @@ public sealed class AgentSession
         MaxTurns = MaxTurns,
         CheckpointReason = CheckpointReason,
         RenewalIndex = RenewalIndex,
+        HistoryChanged = HistoryChanged,
         Conversation = Snapshot(Conversation),
         Usage = Usage.Snapshot(),
         GuardrailResults = GuardrailResults.Select(result => result.Snapshot()).ToArray(),
@@ -93,9 +97,26 @@ public sealed class AgentSession
         => items.Where(item => item is not null).Select(item => item with { Data = item.Data?.DeepClone() }).ToList();
 
     internal bool MatchesHistory(IReadOnlyList<AgentConversationItem> expected)
-        => Conversation.Count == expected.Count && Conversation.Zip(expected).All(pair =>
+        => Conversation.Count == expected.Count && StartsWith(Conversation, expected);
+
+    internal static bool StartsWith(IReadOnlyList<AgentConversationItem> history, IReadOnlyList<AgentConversationItem> prefix)
+        => history.Count >= prefix.Count && history.Zip(prefix).All(pair =>
             pair.First with { Data = pair.Second.Data } == pair.Second
             && JsonNode.DeepEquals(pair.First.Data, pair.Second.Data));
+
+    internal bool CanMergeAppend(AgentSession latest)
+        => latest.Conversation.Count > Conversation.Count && StartsWith(latest.Conversation, Conversation)
+            && latest.CheckpointReason is null && CheckpointReason is null
+            && latest.PendingHandoff is null && PendingHandoff is null
+            && latest.PendingInput.SequenceEqual(PendingInput)
+            && MatchesApprovals(latest);
+
+    internal bool MatchesApprovals(AgentSession latest)
+        => (PendingApprovals.Count == 0 || latest.CurrentAgentName == CurrentAgentName)
+            && latest.PendingApprovals.Count == PendingApprovals.Count
+            && latest.PendingApprovals.Zip(PendingApprovals).All(pair =>
+                pair.First with { Arguments = pair.Second.Arguments } == pair.Second
+                && JsonNode.DeepEquals(pair.First.Arguments, pair.Second.Arguments));
 
     internal bool HasPendingWork()
     {
