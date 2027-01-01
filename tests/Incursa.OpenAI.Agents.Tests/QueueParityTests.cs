@@ -49,6 +49,38 @@ public sealed class QueueParityTests
         Assert.Empty(snapshot.Applying);
     }
 
+    /// <summary>Batch acknowledgements keep the latest receipts in settlement order.</summary>
+    /// <intent>Preserve idempotency across repeated evictions and reloads of the same store.</intent>
+    /// <scenario>LIB-EXEC-SESSION-001</scenario>
+    /// <behavior>Only the two oldest identifiers can be reused after confirming 258 inputs.</behavior>
+    [Fact]
+    public async Task BatchSettlementRetainsLatestReceipts()
+    {
+        var store = new Store();
+        var queue = new RemoteAgentRunInputQueue(store);
+        foreach (var ids in Enumerable.Range(1, 258).Select(i => $"id-{i}").Chunk(64))
+        {
+            foreach (var id in ids)
+            {
+                await queue.EnqueueAsync(id, id, default);
+            }
+
+            await queue.ConfirmTransferAsync(ids, default);
+        }
+
+        var retry = new RemoteAgentRunInputQueue(store);
+        foreach (string id in new[] { "id-258", "id-257", "id-3" })
+        {
+            await retry.EnqueueAsync(id, id, default);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => retry.SteerAsync(id, id, default));
+        }
+
+        Assert.Empty((await retry.InspectAsync(default)).Pending);
+        await retry.EnqueueAsync("first", "id-1", default);
+        await retry.EnqueueAsync("second", "id-2", default);
+        Assert.Equal(["id-1", "id-2"], (await retry.InspectAsync(default)).Pending.Select(message => message.Id));
+    }
+
     /// <summary>Recovery reconciles the exact in-flight prefix.</summary>
     /// <intent>Do not replay uncertain transfers after a worker stops.</intent>
     /// <scenario>LIB-EXEC-SESSION-001</scenario>

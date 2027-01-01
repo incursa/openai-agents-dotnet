@@ -20,6 +20,7 @@ PROFILE = json.loads((SIGNING / "producer-profile.json").read_bytes())
 REPO = PROFILE["repository"]
 OWNER = PROFILE["repository_id"]
 MANIFEST = "release-manifest.json"
+SOURCE = dict(full_name=REPO, id=OWNER, default_branch="main", private=False, fork=False)
 
 
 def archive(files):
@@ -61,11 +62,10 @@ class Handoff(unittest.TestCase):
                 builder["main"]()
             return {p.name: p.read_bytes() for p in (Path(tmp) / "candidate").iterdir()}
 
-    def verify(self, files, public=False, *, inputs=None, env=None, record=None, profile=PROFILE):
+    def verify(self, files, public=False, *, inputs=None, env=None, record=None, profile=PROFILE, source=SOURCE):
         values = dict(version=version, sign_only=str(not public).lower(), request_signed_promotion=str(public).lower())
         values.update(inputs or {})
-        event = dict(inputs=values, repository=dict(full_name=REPO, id=OWNER, default_branch="main",
-                                                   private=False, fork=False))
+        event = dict(inputs=values, repository=source)
         data = archive(files)
         digest = sha256(data).hexdigest()
         context = dict(self.env, SOURCE_ARTIFACT="789", SOURCE_DIGEST=digest)
@@ -100,15 +100,38 @@ class Handoff(unittest.TestCase):
 
     def test_reject_untrusted_dispatch_or_artifact(self):
         for key, value in [("SIGNED_ONLY", "false"), ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "push"),
+                           ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "workflow_run"),
+                           ("GITHUB_REF", "refs/tags/v" + version), ("GITHUB_REF", "refs/pull/1/merge"),
                            ("GITHUB_REF_PROTECTED", "false"), ("GITHUB_WORKFLOW_SHA", "0" * 40),
                            ("GITHUB_REPOSITORY_ID", "1"), ("SOURCE_DIGEST", "0" * 64)]:
-            with self.subTest(key=key), self.assertRaises(ValueError):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 self.verify(self.sign_only, env={key: value})
         for record in [dict(expired=True), dict(workflow_run=dict(self.source_run, id=124)), dict(id=790)]:
             with self.assertRaises(ValueError):
                 self.verify(self.sign_only, record=record)
         with self.assertRaises(ValueError):
             self.verify(self.sign_only, profile=dict(PROFILE, packages=PROFILE["packages"][:-1]))
+
+    def test_reject_forks_and_incomplete_repository_metadata(self):
+        fork = dict(SOURCE, id=OWNER + 1, full_name="contributor/library", fork=True)
+        with self.assertRaises(ValueError):
+            self.verify(self.promotion, public=True, source=fork, env={
+                "GITHUB_REPOSITORY": fork["full_name"], "GITHUB_REPOSITORY_ID": str(fork["id"]),
+                "GITHUB_WORKFLOW_REF": f"{fork['full_name']}/{PROFILE['workflow']}@refs/heads/main",
+            })
+        for key in SOURCE:
+            with self.subTest(missing=key), self.assertRaises((ValueError, KeyError)):
+                self.verify(self.promotion, public=True, source={k: v for k, v in SOURCE.items() if k != key})
+        for key in ("fork", "private"):
+            for value in (True, None, "false", 0):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    self.verify(self.promotion, public=True, source={**SOURCE, key: value})
+
+    def test_reject_foreign_or_stale_source_run(self):
+        for change in (dict(head_repository_id=OWNER + 1), dict(repository_id=OWNER + 1),
+                       dict(head_sha="0" * 40), dict(head_branch="other")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.verify(self.promotion, public=True, record=dict(workflow_run={**self.source_run, **change}))
 
     def test_reject_intent_changes(self):
         for change in [dict(sign_only="false"), dict(request_signed_promotion="true"),

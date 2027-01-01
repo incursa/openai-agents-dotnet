@@ -223,7 +223,7 @@ public sealed class RemoteAgentRunInputQueue
         public bool Interrupt { get; set; }
         public int Applying { get; set; }
         public List<AgentInputMessage> Messages { get; init; } = [];
-        public Dictionary<string, string> Receipts { get; init; } = new(StringComparer.Ordinal);
+        public OrderedDictionary<string, string> Receipts { get; init; } = new(StringComparer.Ordinal);
 
         internal void CheckOwner(Guid owner)
         {
@@ -256,7 +256,7 @@ public sealed class RemoteAgentRunInputQueue
                 Receipts.Add(message.Id, Digest(message));
                 if (Receipts.Count > 256)
                 {
-                    Receipts.Remove(Receipts.Keys.First());
+                    Receipts.RemoveAt(0);
                 }
             }
 

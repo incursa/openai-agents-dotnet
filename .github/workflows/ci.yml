@@ -9,6 +9,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -19,6 +22,31 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Use the last release version for package comparison
+        if: >-
+          github.repository_id == '1184689089' && github.repository_owner == 'incursa' &&
+          github.repository == 'incursa/openai-agents-dotnet' &&
+          toJSON(github.event.repository.id) == '1184689089' &&
+          github.event.repository.full_name == 'incursa/openai-agents-dotnet' &&
+          toJSON(github.event.repository.fork) == 'false' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.event.repository.visibility == 'public' &&
+          github.ref == 'refs/heads/main' && toJSON(github.ref_protected) == 'true' &&
+          github.sha != '' && github.workflow_sha == github.sha &&
+          github.event_name == 'push'
+        shell: pwsh
+        run: |
+          . ./scripts/release/ReleasePolicy.ps1
+          $baseline = Get-LatestReleaseTag -RepoRoot $env:GITHUB_WORKSPACE
+          if (!$baseline) { throw 'Expected a stable release tag reachable from main.' }
+          "COMPARISON_VERSION=$($baseline.Version)" >> $env:GITHUB_ENV
+
+      - name: Test release workflow boundaries offline
+        run: python3 -I -B scripts/release/test-release-workflows.py
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -26,17 +54,43 @@ jobs:
           global-json-file: global.json
 
       - name: Restore
-        run: dotnet restore Incursa.OpenAI.Agents.slnx
+        shell: pwsh
+        run: |
+          $properties = @()
+          if ($env:COMPARISON_VERSION) { $properties += "-p:Version=$env:COMPARISON_VERSION" }
+          dotnet restore Incursa.OpenAI.Agents.slnx @properties
 
       - name: Build
         id: build
-        run: dotnet build Incursa.OpenAI.Agents.slnx --no-restore --configuration Release -p:ContinuousIntegrationBuild=true
+        shell: pwsh
+        run: |
+          $properties = @('-p:ContinuousIntegrationBuild=true')
+          if ($env:COMPARISON_VERSION) { $properties += "-p:Version=$env:COMPARISON_VERSION" }
+          dotnet build Incursa.OpenAI.Agents.slnx --no-restore --configuration Release @properties
 
       - name: Check packed NuGet documentation and consumer examples
         shell: pwsh
-        run: ./scripts/release/test-package-readmes.ps1 -OutputDirectory artifacts/packages
+        run: ./scripts/release/test-package-readmes.ps1 -Version $env:COMPARISON_VERSION -OutputDirectory artifacts/packages
+
+      - name: Exercise signing handoff with local packages and simulated events
+        shell: pwsh
+        run: |
+          $version = $env:COMPARISON_VERSION
+          if (!$version) { $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version }
+          python3 -I -B scripts/release/test-nuget-handoff.py artifacts/packages $version
+
       - name: Retain main packages for API comparison
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: >-
+          github.repository_id == '1184689089' && github.repository_owner == 'incursa' &&
+          github.repository == 'incursa/openai-agents-dotnet' &&
+          toJSON(github.event.repository.id) == '1184689089' &&
+          github.event.repository.full_name == 'incursa/openai-agents-dotnet' &&
+          toJSON(github.event.repository.fork) == 'false' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.event.repository.visibility == 'public' &&
+          github.ref == 'refs/heads/main' && toJSON(github.ref_protected) == 'true' &&
+          github.sha != '' && github.workflow_sha == github.sha &&
+          github.event_name == 'push'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: nuget-packages
