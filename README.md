@@ -120,17 +120,19 @@ dotnet test
 
 ## NuGet release flow
 
-- Release versions follow semantic versioning and the shipped public API baseline.
-- Shipped API surface is the gate for semver intent:
-  - `PublicAPI.Shipped.txt` additive changes require at least a minor version bump.
-  - `PublicAPI.Shipped.txt` removals/compatibility changes require a major version bump.
-  - `PublicAPI.Unshipped.txt` changes are allowed to track work-in-progress API additions and are not treated as release-breaking by the policy gate.
-- The [NuGet workflow](.github/workflows/publish-nuget-packages.yml) qualifies the core, extensions and storage packages together. For a manual check, supply a stable three-part version and leave both signing options off. Tags also run qualification. Neither path publishes packages or symbols.
-  - The workflow checks [version policy](scripts/release/validate-public-api-versioning.ps1), [package contents and build outputs](scripts/release/verify-package-inputs.ps1) and [isolated consumer examples](scripts/release/test-package-readmes.ps1).
-  - The [offline handoff tests](scripts/release/test-nuget-handoff.py) rehearse both signing intents with the actual packages and simulated artifact responses. They also check that incomplete sets, altered payloads and conflicting release intents fail verification.
-  - Signing requires a first manual dispatch on protected main, signed-only enforcement and exactly one signing option. Use the unprefixed stable version. The [batch guard](.github/signing/producer_batch_guard.py) reads back the attested ZIP and checks the entire [ownership record](.github/signing/producer-profile.json) before operator handoff.
-  - A sign-only request cannot be promoted. The central service collects eligible publication requests after the entire run succeeds. Review signing and NuGet.org publication together. Every embedded library must be signed and verified before its package is signed. Publication requires independent verification of the signed result.
-- Standard CI uses [``.github/workflows/ci.yml``](.github/workflows/ci.yml) for push and pull request validation, including the blocking tests and full quality evidence lane, without publishing.
+[CI](.github/workflows/ci.yml) builds and tests each push. On the default branch it builds and packs comparison artifacts at the highest reachable stable release version. That keeps assembly version differences from masking API changes. The [release workflow](.github/workflows/automatic-release.yml) runs after CI and on a schedule. With automatic requests enabled, it compares eligible changes with the published packages and requests qualification for the tested revision.
+
+The [version policy](scripts/release/ReleasePolicy.ps1) compares each library's shipped and unshipped API entries together against the same tagged release. Moving an entry between files leaves the API unchanged. Additions require at least a minor increment and removals require a major increment. Other changes require at least a patch. Fetch the full history and tags before running the [local preview](scripts/release/Invoke-ReleaseVersioning.ps1).
+
+```powershell
+./scripts/release/Invoke-ReleaseVersioning.ps1 -CalculateOnly
+```
+
+The preview accepts a hypothetical version or increment. It cannot change the [qualification minimum](scripts/release/validate-public-api-versioning.ps1), modify files, commit, tag or push. Legacy callers that specify all three no-write switches still get a preview. Other write requests fail.
+
+The [qualification workflow](.github/workflows/publish-nuget-packages.yml) accepts dispatches from the planner or an operator. Use a stable three-part version without a prefix and leave both signing options off for a manual check. Qualification rebuilds the coordinated libraries at the requested version, verifies [package contents and build outputs](scripts/release/verify-package-inputs.ps1), checks [isolated consumer examples](scripts/release/test-package-readmes.ps1) and rehearses the [signing handoff](scripts/release/test-nuget-handoff.py).
+
+Signing requires the first attempt on the protected default branch, signed-only enforcement and exactly one signing option. The [batch guard](.github/signing/producer_batch_guard.py) checks the attested archive against the [ownership record](.github/signing/producer-profile.json). A sign-only request cannot be promoted. For publication, the central service collects an eligible candidate after successful qualification. One review covers signing and publication to NuGet.org. Each library must be signed and verified before its package is signed. Publication requires independent verification of the signed result. The release workflow records the tag and GitHub release after checking the published packages against their source revision.
 
 ### 2) Run samples
 

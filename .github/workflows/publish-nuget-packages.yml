@@ -63,9 +63,6 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Restore
-        run: dotnet restore Incursa.OpenAI.Agents.slnx
-
       - name: Validate release/version policy
         shell: pwsh
         env:
@@ -86,6 +83,9 @@ jobs:
           & "$env:GITHUB_WORKSPACE/scripts/release/validate-public-api-versioning.ps1" -Tag $tag
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "RELEASE_VERSION=$($tag.Substring(1))" >> $env:GITHUB_ENV
+
+      - name: Restore
+        run: dotnet restore Incursa.OpenAI.Agents.slnx -p:Version="$RELEASE_VERSION"
 
       - name: Build
         run: dotnet build Incursa.OpenAI.Agents.slnx --no-restore --configuration Release -p:ContinuousIntegrationBuild=true -p:Version="$RELEASE_VERSION"

@@ -19,6 +19,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Use the last release version for package comparison
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          . ./scripts/release/ReleasePolicy.ps1
+          $baseline = Get-LatestReleaseTag -RepoRoot $env:GITHUB_WORKSPACE
+          if (!$baseline) { throw 'Expected a stable release tag reachable from main.' }
+          "COMPARISON_VERSION=$($baseline.Version)" >> $env:GITHUB_ENV
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -26,15 +38,23 @@ jobs:
           global-json-file: global.json
 
       - name: Restore
-        run: dotnet restore Incursa.OpenAI.Agents.slnx
+        shell: pwsh
+        run: |
+          $properties = @()
+          if ($env:COMPARISON_VERSION) { $properties += "-p:Version=$env:COMPARISON_VERSION" }
+          dotnet restore Incursa.OpenAI.Agents.slnx @properties
 
       - name: Build
         id: build
-        run: dotnet build Incursa.OpenAI.Agents.slnx --no-restore --configuration Release -p:ContinuousIntegrationBuild=true
+        shell: pwsh
+        run: |
+          $properties = @('-p:ContinuousIntegrationBuild=true')
+          if ($env:COMPARISON_VERSION) { $properties += "-p:Version=$env:COMPARISON_VERSION" }
+          dotnet build Incursa.OpenAI.Agents.slnx --no-restore --configuration Release @properties
 
       - name: Check packed NuGet documentation and consumer examples
         shell: pwsh
-        run: ./scripts/release/test-package-readmes.ps1 -OutputDirectory artifacts/packages
+        run: ./scripts/release/test-package-readmes.ps1 -Version $env:COMPARISON_VERSION -OutputDirectory artifacts/packages
       - name: Retain main packages for API comparison
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

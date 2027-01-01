@@ -177,6 +177,34 @@ public sealed class SessionStoreTests
         await Assert.ThrowsAsync<AgentSessionVersionMismatchException>(() => store.SaveAsync(stale).AsTask());
     }
 
+    /// <summary>Saving a fresh conversation can replace an expired in-memory entry.</summary>
+    /// <intent>Respect cleanup on save independently of cleanup on load.</intent>
+    /// <scenario>LIB-EXEC-SESSION-001-VERSION</scenario>
+    /// <behavior>A fresh writer gets a new lifetime and stale writers cannot overwrite its history.</behavior>
+    [Fact]
+    public async Task InMemoryStore_ReplacesExpiredEntryWithoutReusingItsVersion()
+    {
+        InMemoryAgentSessionStore store = new(new()
+        {
+            CleanupExpiredOnLoad = false,
+            CleanupExpiredOnSave = true,
+            AbsoluteLifetime = TimeSpan.FromMinutes(10),
+        });
+        AgentSession expired = new() { SessionKey = "same", CreatedUtc = DateTimeOffset.UtcNow.AddDays(-1) };
+        await store.SaveAsync(expired);
+        Assert.Null(await store.LoadAsync(expired.SessionKey));
+        await Assert.ThrowsAsync<AgentSessionVersionMismatchException>(() => store.SaveAsync(expired).AsTask());
+
+        AgentSession fresh = new() { SessionKey = expired.SessionKey, LastResponseId = "new" };
+        await store.SaveAsync(fresh);
+        Assert.True(fresh.Version > expired.Version);
+        Assert.Equal(fresh.CreatedUtc.AddMinutes(10), fresh.ExpiresUtc);
+        await Assert.ThrowsAsync<AgentSessionVersionMismatchException>(() => store.SaveAsync(expired).AsTask());
+        await Assert.ThrowsAsync<AgentSessionVersionMismatchException>(() =>
+            store.SaveAsync(new() { SessionKey = fresh.SessionKey }).AsTask());
+        Assert.Equal("new", (await store.LoadAsync(fresh.SessionKey))!.LastResponseId);
+    }
+
     /// <summary>The file session store can clean up expired sessions.</summary>
     /// <intent>Protect cleanup behavior for time-limited durable session storage.</intent>
     /// <scenario>LIB-EXEC-SESSION-002-CLEANUP</scenario>

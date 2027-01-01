@@ -66,6 +66,19 @@ public sealed class InMemoryAgentSessionStore : IVersionedAgentSessionStore
             _ => PrepareForSave(session, null, options, now),
             (_, existing) =>
             {
+                if (options.CleanupExpiredOnSave && IsExpired(existing, now))
+                {
+                    if (session.Version != 0)
+                    {
+                        throw new AgentSessionVersionMismatchException(session.SessionKey, session.Version, 0);
+                    }
+
+                    // Begin a new lifetime without reusing the old writer's version.
+                    AgentSession replacement = PrepareForSave(session, null, options, now);
+                    replacement.Version = existing.Version + 1;
+                    return replacement;
+                }
+
                 if (existing.Version != session.Version)
                 {
                     throw new AgentSessionVersionMismatchException(session.SessionKey, session.Version, existing.Version);
