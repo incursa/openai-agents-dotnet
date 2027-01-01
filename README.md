@@ -122,6 +122,8 @@ dotnet test
 
 [CI](.github/workflows/ci.yml) builds and tests each push. On the default branch it builds and packs comparison artifacts at the highest reachable stable release version. That keeps assembly version differences from masking API changes. The [release workflow](.github/workflows/automatic-release.yml) runs after CI and on a schedule. With automatic requests enabled, it compares eligible changes with the published packages and requests qualification for the tested revision.
 
+Forks and pull requests run read-only builds, tests and [offline release checks](scripts/release/test-release-workflows.py). Only protected main in this public repository can supply comparison artifacts or start a release. An automatic request requires successful push CI from this repository at the current revision. The planner can also reconcile an existing publication on a schedule or through manual dispatch. Signing and tagging require a first attempt. Start a new dispatch for recovery after checking the previous result.
+
 The [version policy](scripts/release/ReleasePolicy.ps1) compares each library's shipped and unshipped API entries together against the same tagged release. Moving an entry between files leaves the API unchanged. Additions require at least a minor increment and removals require a major increment. Other changes require at least a patch. Fetch the full history and tags before running the [local preview](scripts/release/Invoke-ReleaseVersioning.ps1).
 
 ```powershell
